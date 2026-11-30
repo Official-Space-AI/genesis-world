@@ -46,7 +46,8 @@ and l1, l2, l3 are the principal stretches scaled to a unit volume ratio. For ev
 
 The equations and the parameters match the reference implementation that labels the OpenPhysGraspGen dataset
 (`src/openphysgraspgen/constitutive.py`, Official-Space-AI/OpenPhysGraspGen at `8143af5`). The tests check the stress
-against its values under uniaxial stretch and simple shear to a relative tolerance of 1e-8.
+against its values under uniaxial stretch and simple shear to 5e-6 Pa, the rounding of the ten significant digits of
+the reference values (about 1e-10 relative).
 
 Example:
 
@@ -116,3 +117,8 @@ New tests in `tests/deformable/test_fem.py`:
   deformation and at one with two equal stretches.
 * `test_explicit_models_rest_on_ground`: a cube of each of the six models falls on the ground and comes to rest. The
   test checks no penetration, rest, and the static balance of the mean vertical stress, -rho * g * z_c.
+
+The tests pass on the CPU backend and on the CUDA backend (NVIDIA RTX PRO 6000 Blackwell), together with the existing
+FEM, muscle, gradient and coupling tests that build FEM entities (75 tests on CUDA). Each bound is set at 1.5 to 5 times
+the worst value measured over both backends. The two backends agree to rounding: a cube resting on the ground gives the
+same mean vertical stress in double precision to a relative 1e-10.

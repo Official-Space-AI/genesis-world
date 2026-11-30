@@ -1726,7 +1726,7 @@ def test_elements_stress(n_envs, use_implicit_solver, show_viewer):
         sigma = tensor_to_array(entity.get_elements_stress())
         # Every element deforms alike
         sigma = sigma if n_envs > 0 else sigma[None]
-        assert_allclose(sigma, sigma[:, :1], tol=1e-9 * E)
+        assert_allclose(sigma, sigma[:, :1], atol=5e-9)
         return sigma[:, 0]
 
     for entity in entities:
@@ -1734,14 +1734,14 @@ def test_elements_stress(n_envs, use_implicit_solver, show_viewer):
         mu, lam = material.mu, material.lam
 
         # The undeformed elements are free of stress
-        assert_allclose(get_stress(entity, np.stack([I] * len(Fs))), 0.0, tol=1e-9 * E)
+        assert_allclose(get_stress(entity, np.stack([I] * len(Fs))), 0.0, atol=1e-9)
 
         # The stress matches the reference of each model at a large deformation
         sigma = get_stress(entity, Fs)
         for F, sigma_F, i_b in zip(Fs, sigma, range(len(Fs))):
             J = np.linalg.det(F)
             if material.model in SIGMA_REF:
-                assert_allclose(sigma_F, SIGMA_REF[material.model][i_b], tol=1e-8 * E)
+                assert_allclose(sigma_F, SIGMA_REF[material.model][i_b], atol=5e-6)
                 continue
             if material.model == "linear":
                 P = mu * (F + F.T - 2 * I) + lam * np.trace(F - I) * I
@@ -1753,20 +1753,20 @@ def test_elements_stress(n_envs, use_implicit_solver, show_viewer):
                 R = U @ Vt
                 eps = 0.5 * (R.T @ F + F.T @ R) - I
                 P = 2.0 * mu * R @ eps + lam * np.trace(eps) * R
-            assert_allclose(sigma_F, P @ F.T / J, tol=1e-9 * E)
+            assert_allclose(sigma_F, P @ F.T / J, atol=5e-10)
 
         # Under small strains, every model matches linear elasticity of its Lame parameters
         strain = 1e-6 * np.array([[0.3, 0.1, 0.0], [0.1, -0.2, 0.05], [0.0, 0.05, 0.1]])
         sigma = get_stress(entity, np.stack([I + strain] * len(Fs)))
         sigma_linear = 2.0 * mu * strain + lam * np.trace(strain) * I
-        assert_allclose(sigma, np.broadcast_to(sigma_linear, sigma.shape), tol=1e-5 * np.abs(sigma_linear).max())
+        assert_allclose(sigma, np.broadcast_to(sigma_linear, sigma.shape), atol=1e-7)
 
         # The stress of every model but the linear one rotates with the deformation
         if material.model != "linear":
             Q = gu.axis_angle_to_R(np.array([1.0, 2.0, 3.0]) / np.sqrt(14.0), 0.7)
             sigma = get_stress(entity, Fs)
             sigma_rotated = get_stress(entity, Q @ Fs)
-            assert_allclose(sigma_rotated, Q @ sigma @ Q.T, tol=1e-8 * E)
+            assert_allclose(sigma_rotated, Q @ sigma @ Q.T, atol=2e-9)
 
 
 @pytest.mark.required
@@ -1837,7 +1837,7 @@ def test_hyperelastic_stress_is_energy_gradient():
     mu0s = np.array([material.mu for material in materials])[:, None, None]
     P_fd = ((energies_plus - energies_minus) / (2.0 * H)).transpose(0, 3, 1, 2) / mu0s
     P = stresses[:2] / mu0s
-    assert (np.abs(P - P_fd) / (1.0 + np.abs(P_fd))).max() < 1e-9
+    assert (np.abs(P - P_fd) / (1.0 + np.abs(P_fd))).max() < 2e-9
 
 
 @pytest.mark.required
