@@ -1,0 +1,118 @@
+# SpaceAI fork of Genesis: release notes
+
+## v1.0.0-spaceai
+
+This fork adds three hyperelastic constitutive models to the FEM solver of Genesis and a public getter of the Cauchy
+stress of the FEM elements. With them, the FEM solver offers six elastic models: two linear models for small strains
+(`linear`, `linear_corotated`) and four hyperelastic models (`stable_neohookean`, `yeoh`, `mooney_rivlin`, `ogden`).
+
+### Base
+
+* Upstream: [Genesis-Embodied-AI/genesis-world](https://github.com/Genesis-Embodied-AI/genesis-world), release
+  `v1.5.0`, commit `4a8ee4bbf8b19020ec4073fa01769d3d02f7d9ac` (2026-11-23).
+* Branch: `spaceai/v1.0`. Tag: `v1.0.0-spaceai`.
+
+### New features
+
+* `gs.materials.FEM.Yeoh`, `gs.materials.FEM.MooneyRivlin` and `gs.materials.FEM.Ogden`: hyperelastic FEM materials
+  set by their own coefficients and a Poisson ratio.
+* `FEMEntity.get_elements_stress(elements_idx_local=None, envs_idx=None)`: the Cauchy stress of the elements of an
+  entity.
+  * The stress is sigma = P F^T / J. P is the first Piola-Kirchhoff stress of the constitutive model at the current
+    deformation gradient F, and J = det(F).
+  * The unit is Pa and the frame is the world frame. The tensor is symmetric.
+  * The shape is `(n_envs, n_elements, 3, 3)` for a scene with parallel environments, and `(n_elements, 3, 3)` for a
+    scene without them, as for the other getters of Genesis.
+  * The result depends on the current vertex positions alone, whichever FEM solver runs. The getter works for all six
+    models and includes the active stress of a muscle. The stiffness damping is left out.
+* The explicit FEM solver now supports the `linear_corotated` model, linearized about the rotation of the polar
+  decomposition of F. In upstream v1.5.0, this model raises under the explicit solver.
+
+### Models
+
+Every hyperelastic model of this release uses the deformation scaled to a unit volume ratio for its isochoric part,
+and the volumetric part 0.5 * k * (J - 1)^2. Under small strains, each model matches linear elasticity of the shear
+modulus mu0 and the bulk modulus k = 2 * mu0 * (1 + nu) / (3 * (1 - 2 * nu)). The material sets its Young's modulus to
+E = 2 * mu0 * (1 + nu) and its Lame parameters to those of linear elasticity. A user does not set E for these models.
+
+| Model | Energy density W (J/m^3) | Parameters (unit) | mu0 | Validity rules |
+|---|---|---|---|---|
+| `Yeoh` | c10 e + c20 e^2 + c30 e^3 + 0.5 k (J-1)^2, with e = J^(-2/3) tr(F^T F) - 3 | c10, c20, c30 (Pa), nu | 2 c10 | c10 > 0 |
+| `MooneyRivlin` | c10 (I1b - 3) + c01 (I2b - 3) + 0.5 k (J-1)^2 | c10, c01 (Pa), nu | 2 (c10 + c01) | c10 > 0, c01 >= 0 |
+| `Ogden` | sum_p (mu_p / alpha_p) (l1^alpha_p + l2^alpha_p + l3^alpha_p - 3) + 0.5 k (J-1)^2 | `mus` = 3 x mu_p (Pa), `alphas` = 3 x alpha_p, nu | 0.5 sum_p mu_p alpha_p | alpha_p != 0, mu_p alpha_p > 0 for every active term (mu_p != 0), mu0 > 0 |
+
+In the table, I1b and I2b are the first two invariants of the right Cauchy-Green tensor scaled to a unit volume ratio,
+and l1, l2, l3 are the principal stretches scaled to a unit volume ratio. For every model, -1 < nu < 0.5.
+
+The equations and the parameters match the reference implementation that labels the OpenPhysGraspGen dataset
+(`src/openphysgraspgen/constitutive.py`, Official-Space-AI/OpenPhysGraspGen at `8143af5`). The tests check the stress
+against its values under uniaxial stretch and simple shear to a relative tolerance of 1e-8.
+
+Example:
+
+```python
+import genesis as gs
+
+gs.init(backend=gs.cpu)
+scene = gs.Scene(sim_options=gs.options.SimOptions(dt=1e-2, substeps=10))
+scene.add_entity(gs.morphs.Plane())
+box = scene.add_entity(
+    morph=gs.morphs.Box(size=(0.1, 0.1, 0.1), pos=(0.0, 0.0, 0.07)),
+    material=gs.materials.FEM.Ogden(mus=(3e4, 1e3, -1e3), alphas=(1.5, 5.0, -2.0), nu=0.45),
+)
+scene.build()
+scene.step()
+sigma = box.get_elements_stress()  # (n_elements, 3, 3), Pa, world frame
+```
+
+### Limitations
+
+* Only the explicit FEM solver supports `Yeoh`, `MooneyRivlin` and `Ogden`. The implicit solver raises when it compiles
+  a scene that holds one of them, as it does for `stable_neohookean`. The implicit solver, its line search and its
+  backward pass assume an energy quadratic in the end positions of a substep, which a hyperelastic model breaks.
+* The MPM materials are unchanged (`corotation`, `neohooken`).
+* An element of `Yeoh`, `MooneyRivlin` or `Ogden` that turns inside out (J <= 0) gets a NaN stress. Its vertices then
+  turn NaN, and the solver reports "NaN detected in FEM states" through its error mechanism. `get_elements_stress`
+  returns NaN for such an element.
+* The explicit solver needs a substep short enough for the stiffness and the element size, as for the other models.
+  A nearly incompressible material (nu close to 0.5) has a large bulk modulus and needs a much shorter substep.
+* The gradients of the new models through a differentiable rollout are not validated in this release.
+
+### Installation
+
+```bash
+pip install "genesis-world @ git+https://github.com/Official-Space-AI/genesis-world@v1.0.0-spaceai"
+```
+
+Or, for development:
+
+```bash
+git clone -b spaceai/v1.0 https://github.com/Official-Space-AI/genesis-world.git
+cd genesis-world
+pip install -e ".[dev]"
+```
+
+### Modified files
+
+Under section 4(b) of the Apache License 2.0, each file this fork changes carries a notice at its top.
+
+* `genesis/engine/materials/FEM/hyperelastic.py` (new)
+* `genesis/engine/materials/FEM/elastic.py`
+* `genesis/engine/materials/FEM/__init__.py`
+* `genesis/engine/solvers/fem_solver.py`
+* `genesis/engine/entities/fem_entity.py`
+* `tests/deformable/test_fem.py`
+* `SPACEAI_RELEASE_NOTES.md` (new)
+
+### Tests
+
+New tests in `tests/deformable/test_fem.py`:
+
+* `test_hyperelastic_material_parameters`: derived mu0, k, E and Lame parameters, and refusal of invalid parameters.
+* `test_elements_stress`: zero stress at rest, the reference values of the hyperelastic models, the closed forms of
+  the other models, agreement with linear elasticity under small strains, and rotation invariance. It runs with and
+  without parallel environments, and under the implicit solver for the models it supports.
+* `test_hyperelastic_stress_is_energy_gradient`: P against the finite differences of the energy, at a generic
+  deformation and at one with two equal stretches.
+* `test_explicit_models_rest_on_ground`: a cube of each of the six models falls on the ground and comes to rest. The
+  test checks no penetration, rest, and the static balance of the mean vertical stress, -rho * g * z_c.

@@ -1,3 +1,4 @@
+# Modified by SpaceAI (2026): added the Yeoh, Mooney-Rivlin and Ogden models to FEMModel.
 from enum import IntEnum
 from typing import Literal
 
@@ -15,6 +16,9 @@ class FEMModel(IntEnum):
     LINEAR = 0
     STABLE_NEOHOOKEAN = 1
     LINEAR_COROTATED = 2
+    YEOH = 3
+    MOONEY_RIVLIN = 4
+    OGDEN = 5
 
 
 class Elastic(Base):

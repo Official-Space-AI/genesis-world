@@ -1,3 +1,4 @@
+# Modified by SpaceAI (2026): added the tests of the Yeoh, Mooney-Rivlin and Ogden models and of the stress getter.
 import math
 
 import numpy as np
@@ -6,8 +7,11 @@ import torch
 
 import igl
 
+import quadrants as qd
+
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.materials.FEM import hyperelastic
 from genesis.engine.render_context import Lines, Points
 from genesis.utils.misc import qd_to_numpy, qd_to_torch, tensor_to_array
 
@@ -1617,3 +1621,286 @@ def test_implicit_sap_coupler_hard_constraint_and_collision(xml_path, tol, show_
     assert_allclose(com_pos_z_f - com_pos_0[..., 2], com_pos_delta, tol=0.05)
     sphere_center = sphere.get_verts_pos()[..., sphere_center_idx, :]
     assert_allclose(sphere_center, sphere_target_poss, tol=tol)
+
+
+@pytest.mark.required
+def test_hyperelastic_material_parameters():
+    yeoh = gs.materials.FEM.Yeoh(c10=2e4, c20=-1e3, c30=1e2, nu=0.45)
+    mooney_rivlin = gs.materials.FEM.MooneyRivlin(c10=1.5e4, c01=5e3, nu=0.45)
+    ogden = gs.materials.FEM.Ogden(mus=(3e4, 1e3, -1e3), alphas=(1.5, 5.0, -2.0), nu=0.45)
+
+    # The Lame parameters of each model are those of linear elasticity under small strains, of the shear modulus mu0
+    # and the bulk modulus k = 2 * mu0 * (1 + nu) / (3 * (1 - 2 * nu)).
+    for material, mu0 in ((yeoh, 4e4), (mooney_rivlin, 4e4), (ogden, 2.6e4)):
+        k_bulk = 2.0 * mu0 * (1.0 + material.nu) / (3.0 * (1.0 - 2.0 * material.nu))
+        assert_allclose(material.mu, mu0, tol=gs.EPS)
+        assert_allclose(material.lam + 2.0 / 3.0 * material.mu, k_bulk, tol=gs.EPS)
+        assert_allclose(material.E, 2.0 * mu0 * (1.0 + material.nu), tol=gs.EPS)
+
+    # A copy carries the Young's modulus it derived
+    assert_allclose(gs.materials.FEM.Yeoh(**yeoh.model_dump()).mu, yeoh.mu, tol=gs.EPS)
+
+    with pytest.raises(gs.GenesisException, match="derives from its coefficients"):
+        gs.materials.FEM.Yeoh(c10=2e4, c20=0.0, c30=0.0, E=1e6)
+    with pytest.raises(gs.GenesisException):
+        gs.materials.FEM.Yeoh(c10=0.0, c20=0.0, c30=0.0)
+    with pytest.raises(gs.GenesisException):
+        gs.materials.FEM.MooneyRivlin(c10=1.5e4, c01=-1.0)
+    with pytest.raises(gs.GenesisException):
+        gs.materials.FEM.MooneyRivlin(c10=1.5e4, c01=5e3, nu=0.5)
+    with pytest.raises(gs.GenesisException, match="nonzero"):
+        gs.materials.FEM.Ogden(mus=(3e4, 0.0, 0.0), alphas=(1.5, 0.0, 1.0))
+    with pytest.raises(gs.GenesisException, match="mu_p \\* alpha_p > 0"):
+        gs.materials.FEM.Ogden(mus=(3e4, 1e3, 0.0), alphas=(1.5, -5.0, 1.0))
+    with pytest.raises(gs.GenesisException, match="must be positive"):
+        gs.materials.FEM.Ogden(mus=(0.0, 0.0, 0.0), alphas=(1.5, 5.0, 1.0))
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("precision", ["64"])
+@pytest.mark.parametrize("n_envs, use_implicit_solver", [(0, False), (2, False), (2, True)])
+def test_elements_stress(n_envs, use_implicit_solver, show_viewer):
+    E, NU = 1e5, 0.45
+    # Uniaxial stretch, whose two equal stretches the Ogden model meets, then simple shear
+    F_UNIAXIAL = np.diag([1.3, 0.9, 0.9])
+    F_SHEAR = np.array([[1.0, 0.4, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    # The Cauchy stress of the hyperelastic models at F_UNIAXIAL and F_SHEAR, from the reference implementation that
+    # labels the OpenPhysGraspGen dataset (constitutive.py at 8143af5)
+    SIGMA_REF = {
+        "yeoh": (
+            [[41611.0417, 0.0, 0.0], [0.0, 9934.47915, 0.0], [0.0, 0.0, 9934.47915]],
+            [[4200.0384, 15750.144, 0.0], [15750.144, -2100.0192, 0.0], [0.0, 0.0, -2100.0192]],
+        ),
+        "mooney_rivlin": (
+            [[40854.3636, 0.0, 0.0], [0.0, 10312.8182, 0.0], [0.0, 0.0, 10312.8182]],
+            [[3733.333333, 16000.0, 0.0], [16000.0, -2666.666667, 0.0], [0.0, 0.0, -1066.666667]],
+        ),
+        "ogden": (
+            [[27187.15667, 0.0, 0.0], [0.0, 6387.421664, 0.0], [0.0, 0.0, 6387.421664]],
+            [[2687.285965, 10440.29192, 0.0], [10440.29192, -1488.830803, 0.0], [0.0, 0.0, -1198.455162]],
+        ),
+    }
+
+    scene = gs.Scene(
+        fem_options=gs.options.FEMOptions(
+            use_implicit_solver=use_implicit_solver,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.8, -1.5, 0.6),
+            camera_lookat=(0.8, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    materials = [
+        gs.materials.FEM.Elastic(E=E, nu=NU, model="linear"),
+        gs.materials.FEM.Elastic(E=E, nu=NU, model="linear_corotated"),
+    ]
+    if not use_implicit_solver:
+        materials += [
+            gs.materials.FEM.Elastic(E=E, nu=NU, model="stable_neohookean"),
+            gs.materials.FEM.Yeoh(c10=2e4, c20=-1e3, c30=1e2, nu=NU),
+            gs.materials.FEM.MooneyRivlin(c10=1.5e4, c01=5e3, nu=NU),
+            gs.materials.FEM.Ogden(mus=(3e4, 1e3, -1e3), alphas=(1.5, 5.0, -2.0), nu=NU),
+        ]
+    entities = [
+        scene.add_entity(
+            morph=gs.morphs.Box(
+                size=(0.1, 0.1, 0.1),
+                pos=(0.3 * i_m, 0.0, 0.0),
+            ),
+            material=material,
+        )
+        for i_m, material in enumerate(materials)
+    ]
+    scene.build(n_envs=n_envs)
+
+    # An affine deformation of the vertices of an entity about its rest center deforms every element by F, one per env
+    Fs = np.stack([F_UNIAXIAL, F_SHEAR])[: max(n_envs, 1)]
+    I = np.eye(3)
+
+    def get_stress(entity, Fs):
+        verts_pos_0 = tensor_to_array(entity.init_positions)
+        center = verts_pos_0.mean(axis=0)
+        verts_pos = center + (verts_pos_0 - center) @ Fs.transpose(0, 2, 1)
+        entity.set_verts_pos(verts_pos if n_envs > 0 else verts_pos[0])
+        sigma = tensor_to_array(entity.get_elements_stress())
+        # Every element deforms alike
+        sigma = sigma if n_envs > 0 else sigma[None]
+        assert_allclose(sigma, sigma[:, :1], tol=1e-9 * E)
+        return sigma[:, 0]
+
+    for entity in entities:
+        material = entity.material
+        mu, lam = material.mu, material.lam
+
+        # The undeformed elements are free of stress
+        assert_allclose(get_stress(entity, np.stack([I] * len(Fs))), 0.0, tol=1e-9 * E)
+
+        # The stress matches the reference of each model at a large deformation
+        sigma = get_stress(entity, Fs)
+        for F, sigma_F, i_b in zip(Fs, sigma, range(len(Fs))):
+            J = np.linalg.det(F)
+            if material.model in SIGMA_REF:
+                assert_allclose(sigma_F, SIGMA_REF[material.model][i_b], tol=1e-8 * E)
+                continue
+            if material.model == "linear":
+                P = mu * (F + F.T - 2 * I) + lam * np.trace(F - I) * I
+            elif material.model == "stable_neohookean":
+                lam_shifted = lam + mu
+                P = mu * F + lam_shifted * (J - 1.0 - mu / lam_shifted) * J * np.linalg.inv(F).T
+            else:
+                U, _, Vt = np.linalg.svd(F)
+                R = U @ Vt
+                eps = 0.5 * (R.T @ F + F.T @ R) - I
+                P = 2.0 * mu * R @ eps + lam * np.trace(eps) * R
+            assert_allclose(sigma_F, P @ F.T / J, tol=1e-9 * E)
+
+        # Under small strains, every model matches linear elasticity of its Lame parameters
+        strain = 1e-6 * np.array([[0.3, 0.1, 0.0], [0.1, -0.2, 0.05], [0.0, 0.05, 0.1]])
+        sigma = get_stress(entity, np.stack([I + strain] * len(Fs)))
+        sigma_linear = 2.0 * mu * strain + lam * np.trace(strain) * I
+        assert_allclose(sigma, np.broadcast_to(sigma_linear, sigma.shape), tol=1e-5 * np.abs(sigma_linear).max())
+
+        # The stress of every model but the linear one rotates with the deformation
+        if material.model != "linear":
+            Q = gu.axis_angle_to_R(np.array([1.0, 2.0, 3.0]) / np.sqrt(14.0), 0.7)
+            sigma = get_stress(entity, Fs)
+            sigma_rotated = get_stress(entity, Q @ Fs)
+            assert_allclose(sigma_rotated, Q @ sigma @ Q.T, tol=1e-8 * E)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("precision", ["64"])
+def test_hyperelastic_stress_is_energy_gradient():
+    H = 1e-6
+    yeoh = gs.materials.FEM.Yeoh(c10=2e4, c20=-1e3, c30=1e2, nu=0.45)
+    mooney_rivlin = gs.materials.FEM.MooneyRivlin(c10=1.5e4, c01=5e3, nu=0.45)
+    ogden = gs.materials.FEM.Ogden(mus=(3e4, 1e3, -1e3), alphas=(1.5, 5.0, -2.0), nu=0.45)
+    materials = (yeoh, mooney_rivlin, ogden)
+
+    @qd.kernel
+    def kernel_energy_and_stress(
+        Fs: qd.types.ndarray(),
+        yeoh_c: qd.types.ndarray(),
+        mooney_rivlin_c: qd.types.ndarray(),
+        ogden_mu: qd.types.ndarray(),
+        ogden_alpha: qd.types.ndarray(),
+        ks: qd.types.ndarray(),
+        energies: qd.types.ndarray(),
+        stresses: qd.types.ndarray(),
+    ):
+        for i_f in range(Fs.shape[0]):
+            F = qd.Matrix([[Fs[i_f, i_r, i_c] for i_c in qd.static(range(3))] for i_r in qd.static(range(3))])
+            J = F.determinant()
+            c_y = qd.Vector([yeoh_c[i_k] for i_k in qd.static(range(3))])
+            c_mr = qd.Vector([mooney_rivlin_c[i_k] for i_k in qd.static(range(2))])
+            mu_o = qd.Vector([ogden_mu[i_k] for i_k in qd.static(range(3))])
+            alpha_o = qd.Vector([ogden_alpha[i_k] for i_k in qd.static(range(3))])
+            energies[i_f, 0] = hyperelastic.func_yeoh_energy(c_y, ks[0], J, F)
+            energies[i_f, 1] = hyperelastic.func_mooney_rivlin_energy(c_mr, ks[1], J, F)
+            energies[i_f, 2] = hyperelastic.func_ogden_energy(mu_o, alpha_o, ks[2], J, F)
+            Ps = (
+                hyperelastic.func_yeoh_stress(c_y, ks[0], J, F),
+                hyperelastic.func_mooney_rivlin_stress(c_mr, ks[1], J, F),
+                hyperelastic.func_ogden_stress(mu_o, alpha_o, ks[2], J, F),
+            )
+            for i_m in qd.static(range(3)):
+                for i_r, i_c in qd.static(qd.ndrange(3, 3)):
+                    stresses[i_f, i_m, i_r, i_c] = Ps[i_m][i_r, i_c]
+
+    # A generic deformation, then one of two equal stretches, and their perturbations along each entry
+    F_0 = np.array(
+        [
+            [[1.2, 0.3, -0.1], [0.05, 0.9, 0.2], [0.1, -0.15, 1.05]],
+            [[1.3, 0.0, 0.0], [0.0, 0.9, 0.0], [0.0, 0.0, 0.9]],
+        ]
+    )
+    dFs = H * np.eye(9).reshape(9, 3, 3)
+    Fs = np.concatenate([F_0, (F_0[:, None] + dFs).reshape(-1, 3, 3), (F_0[:, None] - dFs).reshape(-1, 3, 3)])
+    energies = np.zeros((len(Fs), 3), dtype=gs.np_float)
+    stresses = np.zeros((len(Fs), 3, 3, 3), dtype=gs.np_float)
+    kernel_energy_and_stress(
+        Fs.astype(gs.np_float),
+        np.array((yeoh.c10, yeoh.c20, yeoh.c30), dtype=gs.np_float),
+        np.array((mooney_rivlin.c10, mooney_rivlin.c01), dtype=gs.np_float),
+        np.array(ogden.mus, dtype=gs.np_float),
+        np.array(ogden.alphas, dtype=gs.np_float),
+        np.array([material.lam + 2.0 / 3.0 * material.mu for material in materials], dtype=gs.np_float),
+        energies,
+        stresses,
+    )
+
+    energies_plus = energies[2:20].reshape(2, 3, 3, 3)
+    energies_minus = energies[20:].reshape(2, 3, 3, 3)
+    # (F_0, entry row, entry col, model) to (F_0, model, entry row, entry col), in units of the small-strain shear
+    # modulus of each model, so that the rounding of the energy weighs alike on every model
+    mu0s = np.array([material.mu for material in materials])[:, None, None]
+    P_fd = ((energies_plus - energies_minus) / (2.0 * H)).transpose(0, 3, 1, 2) / mu0s
+    P = stresses[:2] / mu0s
+    assert (np.abs(P - P_fd) / (1.0 + np.abs(P_fd))).max() < 1e-9
+
+
+@pytest.mark.required
+def test_explicit_models_rest_on_ground(show_viewer):
+    BOX_SIZE = 0.1
+    RHO = 1000.0
+    GRAVITY = 9.81
+    E, NU = 1e5, 0.3
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-2,
+            substeps=10,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        fem_options=gs.options.FEMOptions(
+            damping=20.0,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.8, -1.5, 0.6),
+            camera_lookat=(0.8, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Plane(),
+    )
+    materials = [
+        gs.materials.FEM.Elastic(E=E, nu=NU, rho=RHO, model="linear"),
+        gs.materials.FEM.Elastic(E=E, nu=NU, rho=RHO, model="linear_corotated"),
+        gs.materials.FEM.Elastic(E=E, nu=NU, rho=RHO, model="stable_neohookean"),
+        gs.materials.FEM.Yeoh(c10=2e4, c20=-1e3, c30=1e2, nu=NU, rho=RHO),
+        gs.materials.FEM.MooneyRivlin(c10=1.5e4, c01=5e3, nu=NU, rho=RHO),
+        gs.materials.FEM.Ogden(mus=(3e4, 1e3, -1e3), alphas=(1.5, 5.0, -2.0), nu=NU, rho=RHO),
+    ]
+    entities = [
+        scene.add_entity(
+            morph=gs.morphs.Box(
+                size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+                pos=(0.3 * i_m, 0.0, 0.07),
+            ),
+            material=material,
+        )
+        for i_m, material in enumerate(materials)
+    ]
+    scene.build(n_envs=2)
+
+    for _ in range(50):
+        scene.step()
+        for entity in entities:
+            assert (entity.get_verts_pos()[..., 2] > 0.0).all()
+
+    for entity in entities:
+        verts_pos = entity.get_verts_pos()
+        assert_allclose(verts_pos[..., 2].mean(dim=-1), 0.5 * BOX_SIZE, atol=5e-3)
+        assert (torch.linalg.norm(entity.get_verts_vel(), dim=-1) < 5e-3).all()
+
+        # At rest on the ground, the volume average of the vertical stress balances the weight above each point,
+        # -rho * g * z_c for the center of mass z_c above the contact
+        elements_pos = verts_pos[:, entity.get_el2v()]
+        elements_V = torch.linalg.det(elements_pos[..., :3, :] - elements_pos[..., 3:, :]).abs() / 6.0
+        stresses = entity.get_elements_stress()
+        assert stresses.isfinite().all()
+        sigma_zz_mean = (stresses[..., 2, 2] * elements_V).sum(dim=-1) / elements_V.sum(dim=-1)
+        com_z = (elements_pos.mean(dim=-2)[..., 2] * elements_V).sum(dim=-1) / elements_V.sum(dim=-1)
+        assert_allclose(sigma_zz_mean, -RHO * GRAVITY * com_z, tol=5e-2)

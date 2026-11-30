@@ -1,3 +1,4 @@
+# Modified by SpaceAI (2026): added the Yeoh, Mooney-Rivlin and Ogden models and the element stress getter.
 from collections.abc import Iterator
 from enum import IntEnum, auto
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
@@ -26,6 +27,14 @@ from genesis.engine.materials.FEM.elastic import (
     func_linear_stress,
     func_stable_neohookean_energy,
     func_stable_neohookean_stress,
+)
+from genesis.engine.materials.FEM.hyperelastic import (
+    func_mooney_rivlin_energy,
+    func_mooney_rivlin_stress,
+    func_ogden_energy,
+    func_ogden_stress,
+    func_yeoh_energy,
+    func_yeoh_stress,
 )
 from genesis.engine.materials.FEM.muscle import (
     func_muscle_fiber_dir,
@@ -158,6 +167,10 @@ IMPLICIT = "implicit"
 # implicit solver.
 COROTATED = "corotated"
 MUSCLE_FIBERS = "muscle_fibers"
+# The coefficients of the elements of each hyperelastic model parameterized by its own coefficients
+YEOH = "yeoh"
+MOONEY_RIVLIN = "mooney_rivlin"
+OGDEN = "ogden"
 # The corners of the elements gathered by vertex, which the GPU kernels walk (see 'vertices_corners_idx')
 CORNER_BLOCKS = "corner_blocks"
 
@@ -324,7 +337,10 @@ class FEMElementsInfo(Data, kind=DataKind.CONSTANT, shape=(ELEMENTS,)):
     `el2v` holds the vertices of an element, `mu` and `lam` its Lame parameters, `mass_scaled` its mass multiplied by
     the volume scale of the solver, `B` the inverse of its deformation gradient at rest, `V` its rest volume, `model`
     the constitutive model of its material, `is_muscle` whether its material is a muscle, of active stiffness
-    `muscle_stiffness`, whose fibers follow `muscle_direction` and its group `muscle_group`.
+    `muscle_stiffness`, whose fibers follow `muscle_direction` and its group `muscle_group`. The Lame parameters of a
+    hyperelastic model are those it has under small strains, and `yeoh_c` holds (c10, c20, c30) of a Yeoh element,
+    `mooney_rivlin_c` (c10, c01) of a Mooney-Rivlin one, `ogden_mu` and `ogden_alpha` the coefficients and exponents
+    of the terms of an Ogden one.
     """
 
     el2v: qd.Tensor = field((int, 4))
@@ -339,6 +355,10 @@ class FEMElementsInfo(Data, kind=DataKind.CONSTANT, shape=(ELEMENTS,)):
     muscle_stiffness: qd.Tensor = field(float)
     muscle_group: qd.Tensor = field(int, kind=DataKind.INFO)
     muscle_direction: qd.Tensor = field((float, 3), kind=DataKind.INFO)
+    yeoh_c: qd.Tensor = field((float, 3), labels=YEOH)
+    mooney_rivlin_c: qd.Tensor = field((float, 2), labels=MOONEY_RIVLIN)
+    ogden_mu: qd.Tensor = field((float, 3), labels=OGDEN)
+    ogden_alpha: qd.Tensor = field((float, 3), labels=OGDEN)
 
 
 class FEMVerticesInfo(Data, kind=DataKind.CONSTANT, shape=(VERTICES,)):
@@ -479,6 +499,9 @@ class FEMConfig(Config):
     has_linear: bool
     has_stable_neohookean: bool
     has_linear_corotated: bool
+    has_yeoh: bool
+    has_mooney_rivlin: bool
+    has_ogden: bool
     shared_model: int
     has_muscle: bool
 
@@ -541,7 +564,10 @@ class FEMData(Data):
                 )
             unused = {
                 IMPLICIT: not is_implicit,
-                COROTATED: not config.has_linear_corotated,
+                COROTATED: not (is_implicit and config.has_linear_corotated),
+                YEOH: not config.has_yeoh,
+                MOONEY_RIVLIN: not config.has_mooney_rivlin,
+                OGDEN: not config.has_ogden,
                 MUSCLE_FIBERS: not (is_implicit and config.has_muscle),
                 CORNER_BLOCKS: not config.enable_cooperative_kernels and not is_implicit,
             }
@@ -678,6 +704,9 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             has_linear=FEMModel.LINEAR in models,
             has_stable_neohookean=FEMModel.STABLE_NEOHOOKEAN in models,
             has_linear_corotated=FEMModel.LINEAR_COROTATED in models,
+            has_yeoh=FEMModel.YEOH in models,
+            has_mooney_rivlin=FEMModel.MOONEY_RIVLIN in models,
+            has_ogden=FEMModel.OGDEN in models,
             # The elements sharing a model skip the test of their own, except in the solve of an environment per block:
             # the test changes the registers the compiler gives that kernel, and the number of blocks sharing a
             # multiprocessor with them, which runs faster with the test there.
@@ -888,6 +917,12 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
     ) -> None:
         """Add the vertices, elements and surface triangles of an entity at rest, with its material parameters."""
         is_muscle = isinstance(material, FEM.Muscle)
+        # The coefficients of the models parameterized by their own, placeholders for the others
+        yeoh_c = (material.c10, material.c20, material.c30) if isinstance(material, FEM.Yeoh) else (0.0, 0.0, 0.0)
+        mooney_rivlin_c = (material.c10, material.c01) if isinstance(material, FEM.MooneyRivlin) else (0.0, 0.0)
+        ogden_mu, ogden_alpha = (
+            (material.mus, material.alphas) if isinstance(material, FEM.Ogden) else ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+        )
         kernel_add_elements(
             v_start,
             el_start,
@@ -898,12 +933,17 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             rho=material.rho,
             friction_mu=material.friction_mu,
             muscle_stiffness=material.stiffness if is_muscle else 0.0,
+            yeoh_c=np.array(yeoh_c, dtype=gs.np_float),
+            mooney_rivlin_c=np.array(mooney_rivlin_c, dtype=gs.np_float),
+            ogden_mu=np.array(ogden_mu, dtype=gs.np_float),
+            ogden_alpha=np.array(ogden_alpha, dtype=gs.np_float),
             verts=verts,
             elems=elems,
             tri2v=tri2v,
             tri2el=tri2el,
             fem_state=self.fem_state,
             fem_info=self.fem_info,
+            fem_config=self.fem_config,
             is_muscle=is_muscle,
         )
 
@@ -1139,6 +1179,14 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
     def get_elements_el2v(self, elements_idx=None, *, copy: bool | None = True):
         """Get the global index of the four vertices of some elements."""
         return self._read_data(self.fem_info.elements.el2v, None, elements_idx, copy=copy, is_batched=False)
+
+    def get_elements_stress(self, elements_idx=None, envs_idx=None):
+        """Get the Cauchy stress of some elements, in Pa, in the world frame (see 'FEMEntity.get_elements_stress')."""
+        stresses, elements_idx, envs_idx = self._sanitize_io_variables(
+            None, elements_idx, self.n_elements, "elements_idx", envs_idx, (3, 3), batched_idx=True
+        )
+        kernel_get_elements_stress(elements_idx, envs_idx, stresses, self.fem_state, self.fem_info, self.fem_config)
+        return stresses[0] if self.n_envs == 0 else stresses
 
     @gs.assert_built
     @mutates
@@ -1434,7 +1482,12 @@ def func_element_model(i_e: int, fem_info: FEMInfo, fem_config: qd.template()):
 def func_element_stress(
     i_e: int, J: float, F: qd.types.matrix(3, 3), actu: float, fem_info: FEMInfo, fem_config: qd.template()
 ):
-    """Return the first Piola-Kirchhoff stress of an element under the explicit solver."""
+    """
+    Return the first Piola-Kirchhoff stress of an element at a deformation, that of the explicit solver.
+
+    The linear corotated model is linearized about the rotation of the polar decomposition of the deformation itself,
+    where the implicit solver takes it at the start of a substep (see 'func_element_precompute').
+    """
     mu = fem_info.elements.mu[i_e]
     lam = fem_info.elements.lam[i_e]
     model = func_element_model(i_e, fem_info, fem_config)
@@ -1446,7 +1499,20 @@ def func_element_stress(
         if model == FEMModel.STABLE_NEOHOOKEAN:
             stress = func_stable_neohookean_stress(mu, lam, J, F)
     if qd.static(fem_config.has_linear_corotated):
-        gs.raise_exception("Linear corotated stress update is not implemented yet.")
+        if model == FEMModel.LINEAR_COROTATED:
+            R = func_linear_corotated_rotation(F, fem_info.rotation_atol[None])
+            _, stress = func_linear_corotated_energy_gradient(mu, lam, R, F)
+    # The bulk modulus of a hyperelastic model, from its Lame parameters under small strains (see 'FEMElementsInfo')
+    k = lam + 2.0 / 3.0 * mu
+    if qd.static(fem_config.has_yeoh):
+        if model == FEMModel.YEOH:
+            stress = func_yeoh_stress(fem_info.elements.yeoh_c[i_e], k, J, F)
+    if qd.static(fem_config.has_mooney_rivlin):
+        if model == FEMModel.MOONEY_RIVLIN:
+            stress = func_mooney_rivlin_stress(fem_info.elements.mooney_rivlin_c[i_e], k, J, F)
+    if qd.static(fem_config.has_ogden):
+        if model == FEMModel.OGDEN:
+            stress = func_ogden_stress(fem_info.elements.ogden_mu[i_e], fem_info.elements.ogden_alpha[i_e], k, J, F)
     if qd.static(fem_config.has_muscle):
         if fem_info.elements.is_muscle[i_e]:
             stress += func_muscle_stress(
@@ -1480,6 +1546,8 @@ def func_element_energy_gradient(
             energy, gradient = func_linear_energy_gradient(mu, lam, F)
     if qd.static(fem_config.has_stable_neohookean):
         gs.raise_exception("Gradient computation is not implemented for stable_neohookean model.")
+    if qd.static(fem_config.has_yeoh or fem_config.has_mooney_rivlin or fem_config.has_ogden):
+        gs.raise_exception("Gradient computation is not implemented for the yeoh, mooney_rivlin and ogden models.")
     if qd.static(fem_config.has_linear_corotated):
         if model == FEMModel.LINEAR_COROTATED:
             energy, gradient = func_linear_corotated_energy_gradient(
@@ -1523,6 +1591,17 @@ def func_element_energy(
     if qd.static(fem_config.has_linear_corotated):
         if model == FEMModel.LINEAR_COROTATED:
             energy = func_linear_corotated_energy(mu, lam, fem_state.elements_material.rotation[i_e, i_b], F)
+    # See 'func_element_stress'
+    k = lam + 2.0 / 3.0 * mu
+    if qd.static(fem_config.has_yeoh):
+        if model == FEMModel.YEOH:
+            energy = func_yeoh_energy(fem_info.elements.yeoh_c[i_e], k, J, F)
+    if qd.static(fem_config.has_mooney_rivlin):
+        if model == FEMModel.MOONEY_RIVLIN:
+            energy = func_mooney_rivlin_energy(fem_info.elements.mooney_rivlin_c[i_e], k, J, F)
+    if qd.static(fem_config.has_ogden):
+        if model == FEMModel.OGDEN:
+            energy = func_ogden_energy(fem_info.elements.ogden_mu[i_e], fem_info.elements.ogden_alpha[i_e], k, J, F)
     if qd.static(fem_config.has_muscle):
         if fem_info.elements.is_muscle[i_e]:
             fiber_dir = fem_state.elements_material.fiber_dir[i_e, i_b]
@@ -1555,6 +1634,8 @@ def func_element_hessian_product(
             dP = func_linear_hessian_product(mu, lam, dF)
     if qd.static(fem_config.has_stable_neohookean):
         gs.raise_exception("Hessian computation is not implemented for stable_neohookean model.")
+    if qd.static(fem_config.has_yeoh or fem_config.has_mooney_rivlin or fem_config.has_ogden):
+        gs.raise_exception("Hessian computation is not implemented for the yeoh, mooney_rivlin and ogden models.")
     if qd.static(fem_config.has_linear_corotated):
         if model == FEMModel.LINEAR_COROTATED:
             # The Hessian depends on the rotation of the element alone, taken at the start of the substep
@@ -3173,12 +3254,17 @@ def kernel_add_elements(
     rho: float,
     friction_mu: float,
     muscle_stiffness: float,
+    yeoh_c: qd.types.ndarray(),
+    mooney_rivlin_c: qd.types.ndarray(),
+    ogden_mu: qd.types.ndarray(),
+    ogden_alpha: qd.types.ndarray(),
     verts: qd.types.ndarray(),
     elems: qd.types.ndarray(),
     tri2v: qd.types.ndarray(),
     tri2el: qd.types.ndarray(),
     fem_state: FEMState,
     fem_info: FEMInfo,
+    fem_config: qd.template(),
     is_muscle: bool,
 ):
     """Add the vertices, elements and surface triangles of an entity at rest, with the parameters of its material."""
@@ -3208,6 +3294,17 @@ def kernel_add_elements(
         fem_info.elements.muscle_stiffness[i_e] = muscle_stiffness
         fem_info.elements.muscle_group[i_e] = 0
         fem_info.elements.muscle_direction[i_e] = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
+        if qd.static(fem_config.has_yeoh):
+            fem_info.elements.yeoh_c[i_e] = qd.Vector([yeoh_c[i_k] for i_k in qd.static(range(3))], dt=gs.qd_float)
+        if qd.static(fem_config.has_mooney_rivlin):
+            fem_info.elements.mooney_rivlin_c[i_e] = qd.Vector(
+                [mooney_rivlin_c[i_k] for i_k in qd.static(range(2))], dt=gs.qd_float
+            )
+        if qd.static(fem_config.has_ogden):
+            fem_info.elements.ogden_mu[i_e] = qd.Vector([ogden_mu[i_k] for i_k in qd.static(range(3))], dt=gs.qd_float)
+            fem_info.elements.ogden_alpha[i_e] = qd.Vector(
+                [ogden_alpha[i_k] for i_k in qd.static(range(3))], dt=gs.qd_float
+            )
 
     # The elements add their mass to their vertices in order, so the vertex masses are reproducible bitwise
     qd.loop_config(serialize=True)
@@ -3246,6 +3343,26 @@ def kernel_add_cloth(
 # ------------------------------------------------------------------------------------
 # -------------------------------- vertex constraints --------------------------------
 # ------------------------------------------------------------------------------------
+
+
+@qd.kernel(fastcache=True)
+def kernel_get_elements_stress(
+    elements_idx: qd.types.ndarray(),
+    envs_idx: qd.types.ndarray(),
+    stresses: qd.types.ndarray(),
+    fem_state: FEMState,
+    fem_info: FEMInfo,
+    fem_config: qd.template(),
+):
+    """Get the Cauchy stress of some elements at the current positions of their vertices (see 'func_element_stress')."""
+    for i_e_, i_b_ in qd.ndrange(elements_idx.shape[1], envs_idx.shape[0]):
+        i_e = elements_idx[i_b_, i_e_]
+        i_b = envs_idx[i_b_]
+        J, F = func_element_J_F(i_e, i_b, fem_state.vertices.pos, fem_info)
+        P = func_element_stress(i_e, J, F, fem_state.elements.actu[i_e, i_b], fem_info, fem_config)
+        sigma = P @ F.transpose() / J
+        for i_r, i_c in qd.static(qd.ndrange(3, 3)):
+            stresses[i_b_, i_e_, i_r, i_c] = sigma[i_r, i_c]
 
 
 @qd.kernel(fastcache=True)

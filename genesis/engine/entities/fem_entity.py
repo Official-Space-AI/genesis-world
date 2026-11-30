@@ -1,3 +1,4 @@
+# Modified by SpaceAI (2026): added the element stress getter 'get_elements_stress'.
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -596,6 +597,34 @@ class FEMEntity(DynamicTextureMixin, Entity):
         """Remove constraints from the specified vertices and environments, or from all of them if None."""
         verts_idx = self._get_global_idx(verts_idx_local, self.n_vertices, self._v_start, unsafe=True, batched_idx=True)
         self._solver.remove_vertex_constraints(verts_idx, envs_idx)
+
+    @gs.assert_built
+    def get_elements_stress(self, elements_idx_local=None, envs_idx=None):
+        """
+        Get the Cauchy stress of some elements, the force per unit deformed area, in Pa, in the world frame.
+
+        The stress of an element is sigma = P F^T / J, from its deformation gradient F at the current positions of its
+        vertices, its volume ratio J = det(F), and the first Piola-Kirchhoff stress P of its constitutive model at F,
+        plus the active stress of a muscle along its deformed fibers, without the stiffness damping. The linear
+        corotated model is linearized about the rotation of F. The stress then depends on the current positions alone,
+        whichever FEM solver runs. An element turned inside out (J <= 0) of the Yeoh, Mooney-Rivlin or Ogden model
+        yields NaN.
+
+        Parameters
+        ----------
+        elements_idx_local : None | int | array_like, shape (N,)
+            Index of the elements relative to this entity, the same in every environment. If None, all elements will be
+            considered. Defaults to None.
+        envs_idx : None | int | array_like, shape (M,), optional
+            The indices of the environments to get. If None, all environments will be considered. Defaults to None.
+
+        Returns
+        -------
+        stresses : torch.Tensor, shape ([M,] N, 3, 3)
+            The symmetric Cauchy stress tensor of each element.
+        """
+        elements_idx = self._get_global_idx(elements_idx_local, self.n_elements, self._el_start, unsafe=True)
+        return self._solver.get_elements_stress(elements_idx, envs_idx)
 
     def get_el2v(self):
         """
