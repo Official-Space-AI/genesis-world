@@ -151,6 +151,13 @@ stress of the closed form to a relative 1.2e-13.
   MPM, SPH and PBD, and the SAP and IPC couplers, are left for a later release. The coupler pushes the surface vertices
   alone, so a rigid geom narrower than the spacing of the surface vertices passes between them: the mesh of a grasped
   object is refined (`nobisect=False` and `maxvolume`), as in the example.
+* The legacy coupler acts on the velocities of the surface vertices alone, so that a contact holds as stiff as the mass
+  of a vertex over the square of the substep, and a vertex that enters a rigid geom stays in it. The sum of the contact
+  forces on an entity balances the loads, and the friction follows the Coulomb law, but the local quantities depend on
+  the substep. A rigid sphere resting on a FEM block under its own weight sinks 4 to 5 times deeper than the Hertz
+  solution with substeps of 1e-3 s, 14% to 40% deeper with 1e-4 s, and 2% to 12% deeper with 1e-5 s, where the contact
+  radius and the peak pressure still differ from it by 10% to 80%. The pressure that `DeformableContact` reports is
+  therefore a measure of where an entity is touched more than of how hard.
 * A refined mesh has small elements, which need a short substep under the explicit solver. The grasp example uses the
   implicit solver and the `linear_corotated` model for this reason.
 
