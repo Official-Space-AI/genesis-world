@@ -2,9 +2,12 @@
 
 ## v1.0.0-spaceai
 
-This fork adds three hyperelastic constitutive models to the FEM solver of Genesis and a public getter of the Cauchy
-stress of the FEM elements. With them, the FEM solver offers six elastic models: two linear models for small strains
-(`linear`, `linear_corotated`) and four hyperelastic models (`stable_neohookean`, `yeoh`, `mooney_rivlin`, `ogden`).
+This fork adds three constitutive models to the FEM solver of Genesis, Yeoh, Ogden and Mooney-Rivlin, and getters of
+the Cauchy stress and of the von Mises stress of the FEM elements and of the MPM particles.
+
+The three models are the basic implementation of the open-source layer. The models Genesis already had (`linear`,
+`linear_corotated`, `stable_neohookean` for FEM, `corotation`, `neohooken` and the plastic materials for MPM) are
+unchanged.
 
 ### Base
 
@@ -19,7 +22,7 @@ stress of the FEM elements. With them, the FEM solver offers six elastic models:
 
 * `gs.materials.FEM.Yeoh`, `gs.materials.FEM.MooneyRivlin` and `gs.materials.FEM.Ogden`: hyperelastic FEM materials
   set by their own coefficients and a Poisson ratio.
-* `FEMEntity.get_elements_stress(elements_idx_local=None, envs_idx=None)`: the Cauchy stress of the elements of an
+* `FEMEntity.get_cauchy_stress(elements_idx_local=None, envs_idx=None)`: the Cauchy stress of the elements of an
   entity.
   * The stress is sigma = P F^T / J. P is the first Piola-Kirchhoff stress of the constitutive model at the current
     deformation gradient F, and J = det(F).
@@ -28,8 +31,16 @@ stress of the FEM elements. With them, the FEM solver offers six elastic models:
     deformation.
   * The shape is `(n_envs, n_elements, 3, 3)` for a scene with parallel environments, and `(n_elements, 3, 3)` for a
     scene without them, as for the other getters of Genesis.
-  * The result depends on the current vertex positions alone, whichever FEM solver runs. The getter works for all six
-    models and includes the active stress of a muscle. The stiffness damping is left out.
+  * The result depends on the current vertex positions alone, whichever FEM solver runs. The getter works for every
+    FEM model and includes the active stress of a muscle. The stiffness damping is left out.
+* `MPMEntity.get_cauchy_stress(particles_idx_local=None, envs_idx=None)`: the Cauchy stress of the particles of an
+  entity, of shape `(n_envs, n_particles, 3, 3)`.
+  * The stress is the Kirchhoff stress tau the material gives at the current deformation gradient F and plastic volume
+    ratio, divided by J = det(F). It works for every MPM material and includes the active stress of a muscle.
+  * A viscous liquid gives its pressure alone, its viscous stress depending on the velocity gradient within a substep.
+* `FEMEntity.get_von_mises_stress` and `MPMEntity.get_von_mises_stress`: the von Mises equivalent stress,
+  sqrt(3/2 s : s) with s the deviator of the symmetric part of the Cauchy stress, as a measure of the risk of damage.
+  `genesis.utils.geom.von_mises_stress` computes it from any stress tensor.
 * The explicit FEM solver now supports the `linear_corotated` model, linearized about the rotation of the polar
   decomposition of F. In upstream v1.5.0, this model raises under the explicit solver.
 
@@ -68,7 +79,7 @@ box = scene.add_entity(
 )
 scene.build()
 scene.step()
-sigma = box.get_elements_stress()  # (n_elements, 3, 3), Pa, world frame
+sigma = box.get_cauchy_stress()  # (n_elements, 3, 3), Pa, world frame
 ```
 
 ### Limitations
@@ -76,13 +87,24 @@ sigma = box.get_elements_stress()  # (n_elements, 3, 3), Pa, world frame
 * Only the explicit FEM solver supports `Yeoh`, `MooneyRivlin` and `Ogden`. The implicit solver raises when it compiles
   a scene that holds one of them, as it does for `stable_neohookean`. The implicit solver, its line search and its
   backward pass assume an energy quadratic in the end positions of a substep, which a hyperelastic model breaks.
-* The MPM materials are unchanged (`corotation`, `neohooken`).
+* The three new constitutive models are FEM materials. The MPM materials keep the models of Genesis.
 * An element of `Yeoh`, `MooneyRivlin` or `Ogden` that turns inside out (J <= 0) gets a NaN stress. Its vertices then
-  turn NaN, and the solver reports "NaN detected in FEM states" through its error mechanism. `get_elements_stress`
+  turn NaN, and the solver reports "NaN detected in FEM states" through its error mechanism. `get_cauchy_stress`
   returns NaN for such an element.
 * The explicit solver needs a substep short enough for the stiffness and the element size, as for the other models.
   A nearly incompressible material (nu close to 0.5) has a large bulk modulus and needs a much shorter substep.
 * The gradients of the new models through a differentiable rollout are not validated in this release.
+
+### Correspondence with the project plan
+
+* The project plan describes the kernels as Taichi kernels. Genesis v1.5.0 writes its kernels in Quadrants, a kernel
+  language derived from Taichi, and so do the three models.
+* The project plan describes new material classes following the `update_stress` and `update_F_S_Jp` pattern. In
+  Genesis v1.5.0 this pattern belongs to the MPM materials. The FEM materials select their model through the `FEMModel`
+  enumeration and a stress function and an energy function per model, which the three models follow.
+* The Ogden model has three terms, the number the reference implementation of the dataset labels uses.
+* The Mooney-Rivlin parameters C1 and C2 of the project plan are `c10` and `c01`.
+* The project plan names the stress getter `get_cauchy_stress()`, which both FEM and MPM entities provide.
 
 ### Installation
 
@@ -107,22 +129,29 @@ Under section 4(b) of the Apache License 2.0, each file this fork changes carrie
 * `genesis/engine/materials/FEM/__init__.py`
 * `genesis/engine/solvers/fem_solver.py`
 * `genesis/engine/entities/fem_entity.py`
+* `genesis/engine/solvers/mpm_solver.py`
+* `genesis/engine/entities/mpm_entity.py`
+* `genesis/utils/geom.py`
 * `genesis/version.py`
 * `pyproject.toml`
 * `tests/deformable/test_fem.py`
+* `tests/particles/test_mpm.py`
 * `SPACEAI_RELEASE_NOTES.md` (new)
 
 ### Tests
 
-New tests in `tests/deformable/test_fem.py`:
+New tests in `tests/deformable/test_fem.py` and `tests/particles/test_mpm.py`:
 
 * `test_hyperelastic_material_parameters`: derived mu0, k, E and Lame parameters, and refusal of invalid parameters.
-* `test_elements_stress`: zero stress at rest, the reference values of the hyperelastic models, the closed forms of
-  the other models, agreement with linear elasticity under small strains, and rotation invariance. It runs with and
-  without parallel environments, and under the implicit solver for the models it supports.
+* `test_cauchy_stress` (FEM): zero stress at rest, the reference values of the three new models, the closed forms of
+  the other models, the von Mises stress, agreement with linear elasticity under small strains, and rotation
+  invariance. It runs with and without parallel environments, and under the implicit solver for the models it supports.
+* `test_cauchy_stress` (MPM): the active stress of a muscle at rest, and the stress of the particles inside a cube given
+  a uniform velocity gradient, an expansion by 15% in volume and a shear with a rotation, against the closed form of
+  each material at the deformation gradient the gradient yields.
 * `test_hyperelastic_stress_is_energy_gradient`: P against the finite differences of the energy, at a generic
   deformation and at one with two equal stretches.
-* `test_explicit_models_rest_on_ground`: a cube of each of the six models falls on the ground and comes to rest. The
+* `test_explicit_models_rest_on_ground`: a cube of each FEM model falls on the ground and comes to rest. The
   test checks no penetration, rest, and the static balance of the mean vertical stress, -rho * g * z_c.
 
 The tests pass on the CPU backend and on the CUDA backend (NVIDIA RTX PRO 6000 Blackwell), together with the existing

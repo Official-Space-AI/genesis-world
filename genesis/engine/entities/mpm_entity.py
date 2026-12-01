@@ -1,3 +1,4 @@
+# Modified by SpaceAI (2026): added the stress getters 'get_cauchy_stress' and 'get_von_mises_stress'.
 import functools
 from typing import TYPE_CHECKING
 
@@ -6,6 +7,7 @@ import torch
 import quadrants as qd
 
 import genesis as gs
+import genesis.utils.geom as gu
 from genesis.constants import STRUCTURE
 from genesis.options.surfaces import Surface
 from genesis.utils.misc import broadcast_tensor
@@ -120,6 +122,54 @@ class MPMEntity(ParticleEntity):
     def get_particles_actu(self, envs_idx=None):
         particles_idx = self._get_global_idx(None, self._n_particles, self._particle_start, unsafe=True)
         return self._solver.get_particles_actu(particles_idx, envs_idx)
+
+    @gs.assert_built
+    def get_cauchy_stress(self, particles_idx_local=None, envs_idx=None):
+        """
+        Get the Cauchy stress of some particles, the force per unit deformed area, in Pa, in the world frame.
+
+        The stress of a particle is the one its material gives at its current deformation gradient F and plastic volume
+        ratio, the active stress of a muscle included, divided by its volume ratio J = det(F). A viscous liquid gives
+        its pressure alone, its viscous stress depending on the velocity gradient within a substep.
+
+        Parameters
+        ----------
+        particles_idx_local : None | int | array_like, shape (N,)
+            Index of the particles relative to this entity, the same in every environment. If None, all particles will
+            be considered. Defaults to None.
+        envs_idx : None | int | array_like, shape (M,), optional
+            The indices of the environments to get. If None, all environments will be considered. Defaults to None.
+
+        Returns
+        -------
+        stresses : torch.Tensor, shape ([M,] N, 3, 3)
+            The symmetric Cauchy stress tensor of each particle.
+        """
+        particles_idx = self._get_global_idx(particles_idx_local, self._n_particles, self._particle_start, unsafe=True)
+        return self._solver.get_particles_stress(particles_idx, envs_idx)
+
+    @gs.assert_built
+    def get_von_mises_stress(self, particles_idx_local=None, envs_idx=None):
+        """
+        Get the von Mises equivalent stress of some particles, in Pa, as a measure of their risk of damage.
+
+        It derives from the Cauchy stress of the particles (see 'get_cauchy_stress' and
+        'genesis.utils.geom.von_mises_stress').
+
+        Parameters
+        ----------
+        particles_idx_local : None | int | array_like, shape (N,)
+            Index of the particles relative to this entity, the same in every environment. If None, all particles will
+            be considered. Defaults to None.
+        envs_idx : None | int | array_like, shape (M,), optional
+            The indices of the environments to get. If None, all environments will be considered. Defaults to None.
+
+        Returns
+        -------
+        von_mises : torch.Tensor, shape ([M,] N)
+            The von Mises equivalent stress of each particle.
+        """
+        return gu.von_mises_stress(self.get_cauchy_stress(particles_idx_local, envs_idx))
 
     @assert_muscle
     def set_muscle_group(self, muscle_group):

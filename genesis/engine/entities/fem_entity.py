@@ -1,4 +1,4 @@
-# Modified by SpaceAI (2026): added the element stress getter 'get_elements_stress'.
+# Modified by SpaceAI (2026): added the stress getters 'get_cauchy_stress' and 'get_von_mises_stress'.
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -599,7 +599,7 @@ class FEMEntity(DynamicTextureMixin, Entity):
         self._solver.remove_vertex_constraints(verts_idx, envs_idx)
 
     @gs.assert_built
-    def get_elements_stress(self, elements_idx_local=None, envs_idx=None):
+    def get_cauchy_stress(self, elements_idx_local=None, envs_idx=None):
         """
         Get the Cauchy stress of some elements, the force per unit deformed area, in Pa, in the world frame.
 
@@ -626,6 +626,29 @@ class FEMEntity(DynamicTextureMixin, Entity):
         """
         elements_idx = self._get_global_idx(elements_idx_local, self.n_elements, self._el_start, unsafe=True)
         return self._solver.get_elements_stress(elements_idx, envs_idx)
+
+    @gs.assert_built
+    def get_von_mises_stress(self, elements_idx_local=None, envs_idx=None):
+        """
+        Get the von Mises equivalent stress of some elements, in Pa, as a measure of their risk of damage.
+
+        It derives from the Cauchy stress of the elements (see 'get_cauchy_stress' and
+        'genesis.utils.geom.von_mises_stress').
+
+        Parameters
+        ----------
+        elements_idx_local : None | int | array_like, shape (N,)
+            Index of the elements relative to this entity, the same in every environment. If None, all elements will be
+            considered. Defaults to None.
+        envs_idx : None | int | array_like, shape (M,), optional
+            The indices of the environments to get. If None, all environments will be considered. Defaults to None.
+
+        Returns
+        -------
+        von_mises : torch.Tensor, shape ([M,] N)
+            The von Mises equivalent stress of each element.
+        """
+        return gu.von_mises_stress(self.get_cauchy_stress(elements_idx_local, envs_idx))
 
     def get_el2v(self):
         """

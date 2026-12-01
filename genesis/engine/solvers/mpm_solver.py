@@ -1,3 +1,4 @@
+# Modified by SpaceAI (2026): added the particle stress getter 'get_particles_stress'.
 from collections.abc import Iterator, Sequence
 from enum import auto
 from typing import TYPE_CHECKING, ClassVar
@@ -650,6 +651,16 @@ Please decrease the simulation timestep or adjust the material parameters."""
             particles_idx, envs_idx, actus, self.mpm_info.particles.muscle_group, self.mpm_state.particles.actu
         )
 
+    def get_particles_stress(self, particles_idx=None, envs_idx=None):
+        """Get the Cauchy stress of some particles, in Pa, in the world frame (see 'MPMEntity.get_cauchy_stress')."""
+        stresses, particles_idx, envs_idx = self._sanitize_io_variables(
+            None, particles_idx, self.n_particles, "particles_idx", envs_idx, (3, 3), batched_idx=True
+        )
+        kernel_get_particles_stress(
+            particles_idx, envs_idx, stresses, self.mpm_state, self.mpm_info, self._mpm_materials
+        )
+        return stresses[0] if self.n_envs == 0 else stresses
+
     def get_particles_actu(self, particles_idx=None, envs_idx=None, *, copy: bool | None = True) -> torch.Tensor:
         """Get the actuation of some particles (see 'set_particles_actu')."""
         tensor = self._read_data(self.mpm_state.particles.actu, envs_idx, particles_idx, copy=copy)
@@ -887,6 +898,45 @@ def func_quadratic_bspline_stencil(pos: qd.types.vector(3), mpm_info: MPMInfo):
     fx = pos * inv_dx - base.cast(gs.qd_float)
     w = qd.Matrix.rows([0.5 * (1.5 - fx) ** 2, 0.75 - (fx - 1.0) ** 2, 0.5 * (fx - 0.5) ** 2])
     return base, fx, w
+
+
+@qd.kernel
+def kernel_get_particles_stress(
+    particles_idx: qd.types.ndarray(),
+    envs_idx: qd.types.ndarray(),
+    stresses: qd.types.ndarray(),
+    mpm_state: MPMState,
+    mpm_info: MPMInfo,
+    mpm_materials: qd.template(),
+):
+    """
+    Write the Cauchy stress of some particles, the Kirchhoff stress of their material divided by their volume ratio.
+
+    The material reads the current deformation gradient F of each particle both as the advected one and as the one once
+    plasticity applies, since F already went through the plasticity of the last substep.
+    """
+    for i_p_, i_b_ in qd.ndrange(particles_idx.shape[1], envs_idx.shape[0]):
+        i_p = particles_idx[i_b_, i_p_]
+        i_b = envs_idx[i_b_]
+        F = mpm_state.particles.F[i_p, i_b]
+        U, S, V = gu.qd_svd(F)
+        J = S.determinant()
+        i_mat = mpm_info.particles.material_idx[i_p]
+        stress = mpm_materials.update_stress(
+            i_mat,
+            U,
+            S,
+            V,
+            F,
+            F,
+            J,
+            mpm_state.particles.Jp[i_p, i_b],
+            mpm_state.particles.actu[i_p, i_b],
+            mpm_info.particles.muscle_direction[i_p],
+        )
+        sigma = stress / J
+        for i_r, i_c in qd.static(qd.ndrange(3, 3)):
+            stresses[i_b_, i_p_, i_r, i_c] = sigma[i_r, i_c]
 
 
 @qd.kernel(fastcache=True)

@@ -1,4 +1,4 @@
-# Modified by SpaceAI (2026): added the tests of the Yeoh, Mooney-Rivlin and Ogden models and of the stress getter.
+# Modified by SpaceAI (2026): added the tests of the hyperelastic materials and of the stress getters.
 import math
 
 import numpy as np
@@ -1659,7 +1659,7 @@ def test_hyperelastic_material_parameters():
 @pytest.mark.required
 @pytest.mark.parametrize("precision", ["64"])
 @pytest.mark.parametrize("n_envs, use_implicit_solver", [(0, False), (2, False), (2, True)])
-def test_elements_stress(n_envs, use_implicit_solver, show_viewer):
+def test_cauchy_stress(n_envs, use_implicit_solver, show_viewer):
     E, NU = 1e5, 0.45
     # Uniaxial stretch, whose two equal stretches the Ogden model meets, then simple shear
     F_UNIAXIAL = np.diag([1.3, 0.9, 0.9])
@@ -1723,7 +1723,7 @@ def test_elements_stress(n_envs, use_implicit_solver, show_viewer):
         center = verts_pos_0.mean(axis=0)
         verts_pos = center + (verts_pos_0 - center) @ Fs.transpose(0, 2, 1)
         entity.set_verts_pos(verts_pos if n_envs > 0 else verts_pos[0])
-        sigma = tensor_to_array(entity.get_elements_stress())
+        sigma = tensor_to_array(entity.get_cauchy_stress())
         # Every element deforms alike
         sigma = sigma if n_envs > 0 else sigma[None]
         assert_allclose(sigma, sigma[:, :1], atol=5e-9)
@@ -1738,22 +1738,30 @@ def test_elements_stress(n_envs, use_implicit_solver, show_viewer):
 
         # The stress matches the reference of each model at a large deformation
         sigma = get_stress(entity, Fs)
-        for F, sigma_F, i_b in zip(Fs, sigma, range(len(Fs))):
+        von_mises = tensor_to_array(entity.get_von_mises_stress())
+        von_mises = von_mises if n_envs > 0 else von_mises[None]
+        for F, sigma_F, von_mises_F, i_b in zip(Fs, sigma, von_mises, range(len(Fs))):
             J = np.linalg.det(F)
             if material.model in SIGMA_REF:
-                assert_allclose(sigma_F, SIGMA_REF[material.model][i_b], atol=5e-6)
-                continue
-            if material.model == "linear":
-                P = mu * (F + F.T - 2 * I) + lam * np.trace(F - I) * I
-            elif material.model == "stable_neohookean":
-                lam_shifted = lam + mu
-                P = mu * F + lam_shifted * (J - 1.0 - mu / lam_shifted) * J * np.linalg.inv(F).T
+                sigma_ref = np.array(SIGMA_REF[material.model][i_b])
+                assert_allclose(sigma_F, sigma_ref, atol=5e-6)
             else:
-                U, _, Vt = np.linalg.svd(F)
-                R = U @ Vt
-                eps = 0.5 * (R.T @ F + F.T @ R) - I
-                P = 2.0 * mu * R @ eps + lam * np.trace(eps) * R
-            assert_allclose(sigma_F, P @ F.T / J, atol=5e-10)
+                if material.model == "linear":
+                    P = mu * (F + F.T - 2 * I) + lam * np.trace(F - I) * I
+                elif material.model == "stable_neohookean":
+                    lam_shifted = lam + mu
+                    P = mu * F + lam_shifted * (J - 1.0 - mu / lam_shifted) * J * np.linalg.inv(F).T
+                else:
+                    U, _, Vt = np.linalg.svd(F)
+                    R = U @ Vt
+                    eps = 0.5 * (R.T @ F + F.T @ R) - I
+                    P = 2.0 * mu * R @ eps + lam * np.trace(eps) * R
+                sigma_ref = P @ F.T / J
+                assert_allclose(sigma_F, sigma_ref, atol=5e-10)
+            # The von Mises stress is that of the symmetric part of the stress
+            sigma_ref_sym = 0.5 * (sigma_ref + sigma_ref.T)
+            sigma_ref_dev = sigma_ref_sym - np.trace(sigma_ref_sym) / 3.0 * I
+            assert_allclose(von_mises_F[0], np.sqrt(1.5 * (sigma_ref_dev**2).sum()), atol=5e-6)
 
         # Under small strains, every model matches linear elasticity of its Lame parameters
         strain = 1e-6 * np.array([[0.3, 0.1, 0.0], [0.1, -0.2, 0.05], [0.0, 0.05, 0.1]])
@@ -1899,7 +1907,7 @@ def test_explicit_models_rest_on_ground(show_viewer):
         # -rho * g * z_c for the center of mass z_c above the contact
         elements_pos = verts_pos[:, entity.get_el2v()]
         elements_V = torch.linalg.det(elements_pos[..., :3, :] - elements_pos[..., 3:, :]).abs() / 6.0
-        stresses = entity.get_elements_stress()
+        stresses = entity.get_cauchy_stress()
         assert stresses.isfinite().all()
         sigma_zz_mean = (stresses[..., 2, 2] * elements_V).sum(dim=-1) / elements_V.sum(dim=-1)
         com_z = (elements_pos.mean(dim=-2)[..., 2] * elements_V).sum(dim=-1) / elements_V.sum(dim=-1)

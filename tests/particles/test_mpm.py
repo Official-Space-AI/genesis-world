@@ -1,9 +1,11 @@
+# Modified by SpaceAI (2026): added the test of the particle stress getter 'test_cauchy_stress'.
 import numpy as np
 import pytest
 import torch
 import trimesh
 
 import genesis as gs
+from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 
@@ -293,3 +295,105 @@ def test_halt_on_nan(show_viewer):
     scene.step()
     assert block.get_particles_pos().isfinite().all()
     assert not scene.get_error_envs_mask().any()
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("precision", ["64"])
+def test_cauchy_stress(show_viewer):
+    DT = 1e-3
+    N_SUBSTEPS = 10
+    E, NU, RHO = 1e5, 0.3, 1000.0
+    ACTU = 0.05
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            substeps=N_SUBSTEPS,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        mpm_options=gs.options.MPMOptions(
+            grid_density=64,
+            lower_bound=(-0.5, -0.3, -0.3),
+            upper_bound=(0.5, 0.3, 0.3),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -1.2, 0.4),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    materials = [
+        gs.materials.MPM.Elastic(E=E, nu=NU, rho=RHO, model="corotation"),
+        gs.materials.MPM.Elastic(E=E, nu=NU, rho=RHO, model="neohooken"),
+        gs.materials.MPM.Muscle(E=E, nu=NU, rho=RHO, model="neohooken"),
+    ]
+    entities = [
+        scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(0.3 * i_m - 0.3, 0.0, 0.0),
+                size=(0.12, 0.12, 0.12),
+            ),
+            material=material,
+        )
+        for i_m, material in enumerate(materials)
+    ]
+    scene.build(n_envs=2)
+
+    muscle = entities[2]
+    muscle_dir = np.array([1.0, 1.0, 0.0]) / np.sqrt(2.0)
+    muscle.set_muscle_direction(np.tile(muscle_dir, (muscle.n_particles, 1)))
+    muscle.set_actuation(ACTU)
+    sigma_active = E * ACTU * np.outer(muscle_dir, muscle_dir)
+
+    # At rest, the passive stress vanishes and the muscle holds its active stress alone
+    for entity in entities:
+        sigma_rest = sigma_active if entity is muscle else np.zeros((3, 3))
+        assert_allclose(
+            entity.get_cauchy_stress(), np.broadcast_to(sigma_rest, (2, entity.n_particles, 3, 3)), atol=1e-12
+        )
+
+    # A uniform velocity gradient, an expansion then a shear with a rotation, one per env. A uniform stress exerts no
+    # force inside the body, so the particles far from its surface keep the gradient over the step. They miss its first
+    # substep, whose velocity gradient of the particles starts at zero.
+    vel_grads = 80.0 * np.array(
+        [
+            [
+                [1.0, 0.0, 0.0],
+                [0.0, 0.5, 0.0],
+                [0.0, 0.0, 0.5],
+            ],
+            [
+                [0.2, 1.0, 0.0],
+                [0.0, -0.1, 0.3],
+                [0.0, -0.3, 0.0],
+            ],
+        ]
+    )
+    for entity in entities:
+        particles_pos = tensor_to_array(entity.get_particles_pos())
+        particles_offset = particles_pos - particles_pos.mean(axis=1, keepdims=True)
+        entity.set_velocity(np.einsum("bij,bnj->bni", vel_grads, particles_offset))
+    scene.step()
+
+    mu, lam = materials[0].mu, materials[0].lam
+    I = np.eye(3)
+    for entity in entities:
+        particles_pos = tensor_to_array(entity.get_particles_pos())
+        sigma = tensor_to_array(entity.get_cauchy_stress())
+        von_mises = tensor_to_array(entity.get_von_mises_stress())
+        for i_b, vel_grad in enumerate(vel_grads):
+            F = np.linalg.matrix_power(I + DT / N_SUBSTEPS * vel_grad, N_SUBSTEPS - 1)
+            J = np.linalg.det(F)
+            if entity.material.model == "corotation":
+                U, _, Vt = np.linalg.svd(F)
+                tau = 2.0 * mu * (F - U @ Vt) @ F.T + lam * J * (J - 1.0) * I
+            else:
+                tau = mu * F @ F.T + (lam * np.log(J) - mu) * I
+            if entity is muscle:
+                tau += F @ sigma_active @ F.T
+            sigma_F = tau / J
+            sigma_F_dev = sigma_F - np.trace(sigma_F) / 3.0 * I
+            is_inner = (np.abs(particles_pos[i_b] - particles_pos[i_b].mean(axis=0)) < 0.02).all(axis=-1)
+            atol = 5e-2 * np.abs(sigma_F).max()
+            assert_allclose(sigma[i_b, is_inner], np.broadcast_to(sigma_F, (is_inner.sum(), 3, 3)), atol=atol)
+            assert_allclose(von_mises[i_b, is_inner], np.sqrt(1.5 * (sigma_F_dev**2).sum()), atol=atol)

@@ -1,3 +1,4 @@
+# Modified by SpaceAI (2026): added the von Mises equivalent stress 'von_mises_stress'.
 import math
 from typing import Literal, NamedTuple
 
@@ -973,6 +974,30 @@ def _tc_geom_constants(device: torch.device, dtype: torch.dtype) -> GeomConstant
             T_bottom_row=torch.tensor((0.0, 0.0, 0.0, 1.0), dtype=dtype, device=device),
         )
     return constants
+
+
+def von_mises_stress(stress: torch.Tensor) -> torch.Tensor:
+    """
+    Compute the von Mises equivalent stress of some stress tensors.
+
+    The equivalent stress is sqrt(3/2 s : s), s being the deviatoric part of the symmetric part of the stress, so that a
+    uniaxial stress of magnitude a gives a. The symmetric part extends it to the stress of the linear FEM model, which a
+    general deformation makes asymmetric.
+
+    Parameters
+    ----------
+    stress : torch.Tensor, shape (..., 3, 3)
+        The stress tensors, in any unit.
+
+    Returns
+    -------
+    von_mises : torch.Tensor, shape (...)
+        The von Mises equivalent stress of each tensor, in the unit of the stress.
+    """
+    stress_sym = 0.5 * (stress + stress.transpose(-2, -1))
+    pressure = torch.diagonal(stress_sym, dim1=-2, dim2=-1).mean(dim=-1)
+    deviator = stress_sym - pressure[..., None, None] * torch.eye(3, dtype=stress.dtype, device=stress.device)
+    return torch.sqrt(1.5 * (deviator * deviator).sum(dim=(-2, -1)))
 
 
 def inv_quat(quat):

@@ -1181,7 +1181,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         return self._read_data(self.fem_info.elements.el2v, None, elements_idx, copy=copy, is_batched=False)
 
     def get_elements_stress(self, elements_idx=None, envs_idx=None):
-        """Get the Cauchy stress of some elements, in Pa, in the world frame (see 'FEMEntity.get_elements_stress')."""
+        """Get the Cauchy stress of some elements, in Pa, in the world frame (see 'FEMEntity.get_cauchy_stress')."""
         stresses, elements_idx, envs_idx = self._sanitize_io_variables(
             None, elements_idx, self.n_elements, "elements_idx", envs_idx, (3, 3), batched_idx=True
         )
