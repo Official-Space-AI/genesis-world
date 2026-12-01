@@ -6,6 +6,10 @@
 # Replays the commits of the fork onto a newer Genesis, the latest release by default, in a git worktree of its own,
 # then runs the GPU test suite of the fork on the result (see spaceai_gpu_suite.sh). The replayed commits stay local.
 #
+# A conflict that the script cannot resolve stops the replay and stays in the worktree. Resolving it there by hand,
+# then 'git -c rerere.enabled=true cherry-pick --continue', lets git record the resolution (git rerere, in the git
+# directory of the checkout), which the next replays then apply by themselves.
+#
 # Usage: spaceai_upstream_compat.sh [-t TARGET] [-b FORK_BRANCH] [-p fork|full]
 #   -t TARGET       upstream tag such as v1.6.0, or 'main' (default: the latest release tag)
 #   -b FORK_BRANCH  branch holding the commits of the fork (default: spaceai/v1.0)
@@ -24,7 +28,7 @@ while getopts "t:b:p:" opt; do
         t) TARGET="$OPTARG" ;;
         b) FORK_BRANCH="$OPTARG" ;;
         p) PROFILE="$OPTARG" ;;
-        *) sed -n '5,13p' "$0"; exit 2 ;;
+        *) sed -n '5,17p' "$0"; exit 2 ;;
     esac
 done
 
@@ -63,11 +67,16 @@ fi
 WORKTREE="$WORK/compat/worktree_${TARGET}"
 git -C "$REPO" worktree remove --force "$WORKTREE" 2> /dev/null || true
 git -C "$REPO" worktree add --quiet --detach "$WORKTREE" "$TARGET_COMMIT"
-# A conflict between the notice of a modified file (the first line, see Apache-2.0 section 4) and an upstream change
-# next to it resolves to the notice of the replayed commit followed by the upstream code. Any other conflict stops.
-resolve_notices() {
+# Git in the worktree, applying and recording the resolutions of the conflicts (see above)
+wgit() {
+    git -C "$WORKTREE" -c rerere.enabled=true -c rerere.autoUpdate=true "$@"
+}
+# A conflict that git resolved as it did before is already staged. A conflict between the notice of a modified file
+# (the first line, see Apache-2.0 section 4) and an upstream change next to it resolves to the notice of the replayed
+# commit followed by the upstream code. Any other conflict stops.
+resolve_conflicts() {
     local path
-    for path in $(git -C "$WORKTREE" diff --name-only --diff-filter=U); do
+    for path in $(wgit diff --name-only --diff-filter=U); do
         python3 - "$WORKTREE/$path" << 'EOF' || return 1
 import re
 import sys
@@ -87,31 +96,30 @@ def resolve(match):
 text = re.sub(r"<<<<<<< [^\n]*\n(.*?)=======\n(.*?)>>>>>>> [^\n]*\n", resolve, text, flags=re.S)
 open(path, "w").write(text)
 EOF
-        git -C "$WORKTREE" add "$path"
+        wgit add "$path"
     done
-    GIT_EDITOR=true git -C "$WORKTREE" cherry-pick --continue > /dev/null
+    GIT_EDITOR=true wgit cherry-pick --continue > /dev/null
 }
 
-N_NOTICES=0
+N_RESOLVED=0
 for commit in "${COMMITS[@]}"; do
-    if git -C "$WORKTREE" cherry-pick --allow-empty "$commit" > /dev/null 2>&1; then
+    if wgit cherry-pick --allow-empty "$commit" > /dev/null 2>&1; then
         continue
     fi
-    if resolve_notices; then
-        N_NOTICES=$((N_NOTICES + 1))
+    if resolve_conflicts; then
+        N_RESOLVED=$((N_RESOLVED + 1))
     else
         {
             echo "- result: conflict when replaying $(git -C "$REPO" log -1 --format='%h %s' "$commit")"
-            echo "- conflicting files:"
-            git -C "$WORKTREE" diff --name-only --diff-filter=U | sed 's/^/  - /'
+            echo "- conflicting files, left unresolved in $WORKTREE:"
+            wgit diff --name-only --diff-filter=U | sed 's/^/  - /'
         } >> "$REPORT"
-        git -C "$WORKTREE" cherry-pick --abort
         cat "$REPORT"
         exit 1
     fi
 done
 REPLAYED="$(git -C "$WORKTREE" rev-parse --short=8 HEAD)"
-echo "- replayed every commit: $REPLAYED, $N_NOTICES of them after resolving notice conflicts" >> "$REPORT"
+echo "- replayed every commit: $REPLAYED, $N_RESOLVED of them after resolving conflicts" >> "$REPORT"
 
 STATUS=0
 OUT="$WORK/compat/${TARGET}_${REPLAYED}_tests"
