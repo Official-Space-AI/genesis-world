@@ -236,17 +236,26 @@ class LegacyCouplerState(Data, kind=DataKind.STATE):
     The rigid geoms give each vertex of the FEM entities the momentum `fem_contact_impulse` over the current step, in the
     world frame, `fem_contact_normal_impulse` along the normals of the geoms and `fem_contact_tangent_impulse` across
     them. `fem_contact_friction_bound` is the tangential momentum the friction of the geoms can take from the vertex over
-    the step, which a vertex sliding on a geom without restitution reaches.
+    the step, which a vertex sliding on a geom without restitution reaches. Each step zeroes these four before adding
+    its contacts up, so that a checkpoint leaves them out and they hold the contacts of the last step simulated.
     """
 
     # The error flags of each env, which no kernel of the coupler raises (see 'ErrnoMixin.register_errors')
     errno: qd.Tensor = field(int, shape=(ENVS,))
     pbd_attach_link_idx: qd.Tensor = field(int, shape=(PBD_PARTICLES, ENVS), labels=RIGID_PBD)
     pbd_attach_local_pos: qd.Tensor = field((float, 3), shape=(PBD_PARTICLES, ENVS), labels=RIGID_PBD)
-    fem_contact_impulse: qd.Tensor = field((float, 3), shape=(FEM_VERTICES, ENVS), labels=RIGID_FEM)
-    fem_contact_normal_impulse: qd.Tensor = field(float, shape=(FEM_VERTICES, ENVS), labels=RIGID_FEM)
-    fem_contact_tangent_impulse: qd.Tensor = field((float, 3), shape=(FEM_VERTICES, ENVS), labels=RIGID_FEM)
-    fem_contact_friction_bound: qd.Tensor = field(float, shape=(FEM_VERTICES, ENVS), labels=RIGID_FEM)
+    fem_contact_impulse: qd.Tensor = field(
+        (float, 3), shape=(FEM_VERTICES, ENVS), kind=DataKind.SCRATCH, labels=RIGID_FEM
+    )
+    fem_contact_normal_impulse: qd.Tensor = field(
+        float, shape=(FEM_VERTICES, ENVS), kind=DataKind.SCRATCH, labels=RIGID_FEM
+    )
+    fem_contact_tangent_impulse: qd.Tensor = field(
+        (float, 3), shape=(FEM_VERTICES, ENVS), kind=DataKind.SCRATCH, labels=RIGID_FEM
+    )
+    fem_contact_friction_bound: qd.Tensor = field(
+        float, shape=(FEM_VERTICES, ENVS), kind=DataKind.SCRATCH, labels=RIGID_FEM
+    )
 
 
 class LegacyCouplerInfo(Data, kind=DataKind.CONSTANT):
