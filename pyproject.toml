@@ -1,10 +1,11 @@
+# Modified by SpaceAI (2026): marked the version of the SpaceAI fork with a local version label.
 [build-system]
 requires = ["setuptools", "wheel", "cython>=3.0.0", "numpy>=1.26.4"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "genesis-world"
-version = "1.5.0"
+version = "1.5.0+spaceai.1.0.0"
 description = "A universal and generative physics engine"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"

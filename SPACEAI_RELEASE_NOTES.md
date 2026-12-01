@@ -11,6 +11,9 @@ stress of the FEM elements. With them, the FEM solver offers six elastic models:
 * Upstream: [Genesis-Embodied-AI/genesis-world](https://github.com/Genesis-Embodied-AI/genesis-world), release
   `v1.5.0`, commit `4a8ee4bbf8b19020ec4073fa01769d3d02f7d9ac` (2026-11-23).
 * Branch: `spaceai/v1.0`. Tag: `v1.0.0-spaceai`.
+* Package version: `1.5.0+spaceai.1.0.0`, which `gs.__version__` reports. The local label `spaceai.1.0.0` tells the fork
+  from upstream `1.5.0`; to a version requirement, such as `genesis-world==1.5.0`, both are the same version.
+* Dependencies: unchanged from upstream v1.5.0.
 
 ### New features
 
@@ -102,6 +105,8 @@ Under section 4(b) of the Apache License 2.0, each file this fork changes carrie
 * `genesis/engine/materials/FEM/__init__.py`
 * `genesis/engine/solvers/fem_solver.py`
 * `genesis/engine/entities/fem_entity.py`
+* `genesis/version.py`
+* `pyproject.toml`
 * `tests/deformable/test_fem.py`
 * `SPACEAI_RELEASE_NOTES.md` (new)
 
