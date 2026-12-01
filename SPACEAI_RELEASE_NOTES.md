@@ -64,6 +64,9 @@ unchanged.
     tangential load) to 1 (sliding).
   The legacy coupler, the default one, records the momentum it gives each surface vertex, with the mass of the vertex,
   and `LegacyCoupler.get_fem_verts_contact` returns the force, the normal force and the slip ratio of every vertex.
+* The legacy coupler applies to the rigid links the opposite of the momentum the FEM surface vertices gain from them, so
+  that the contacts conserve momentum. In upstream v1.5.0, the links take a momentum computed from shares of the
+  triangle masses instead: a FEM cube resting on a rigid table loads it with about two thirds of its weight.
 * `gs.recorders.GraspDataFile(filename=..., metadata=..., compression=True)`: a recorder for `scene.add_recorder`. Each
   sample is a dict of arrays, nested or not, such as camera images and the stress, deformation gradient and contact of
   an entity. Each array becomes an HDF5 dataset whose first axis is the sample, beside a `time` dataset, and the data
@@ -110,6 +113,28 @@ scene.step()
 sigma = box.get_cauchy_stress()  # (n_elements, 3, 3), Pa, world frame
 ```
 
+### Comparison with measurements
+
+Treloar's measurements on vulcanised rubber (Transactions of the Faraday Society 40 (1944) 59-70), in uniaxial tension
+(24 points, stretch up to 7.6), pure shear (13 points, up to 5.0) and equibiaxial tension (16 points, up to 4.4), as
+tabulated by Steinmann, Hossain and Possart (Archive of Applied Mechanics 82 (2012) 1183-1217). Each model is fitted to
+the three modes at once under incompressibility, and the parameters Ogden published for the same data (Proceedings of
+the Royal Society A 326 (1972) 565-584) are evaluated as given. The table gives the coefficient of determination R^2 of
+the nominal stress and its mean relative error.
+
+| Model | Parameters (MPa) | Uniaxial tension | Pure shear | Equibiaxial tension |
+|---|---|---|---|---|
+| Yeoh, fitted | c10 0.1852, c20 -0.00145, c30 4.0e-5 | 0.994 (10.2%) | 0.996 (4.4%) | 0.937 (13.4%) |
+| Mooney-Rivlin, fitted | c10 0.1828, c01 0.00353 | 0.547 (26.2%) | 0.962 (9.2%) | 0.992 (6.6%) |
+| Ogden, fitted | mu 0.512, 4.7e-4, -0.0165, alpha 1.45, 5.49, -1.87 | 0.992 (6.5%) | 0.996 (5.0%) | 0.999 (2.3%) |
+| Ogden, Ogden (1972) | mu 0.63, 0.0012, -0.01, alpha 1.3, 5.0, -2.0 | 0.977 (7.9%) | 0.997 (8.4%) | 0.997 (4.2%) |
+
+The relative errors are largest at the first point of each mode, whose stress is tabulated with one significant digit.
+Mooney-Rivlin misses the stiffening of rubber at large stretches, and Yeoh underestimates the equibiaxial stress: both
+are properties of the models, as reported in the literature. For every parameter set and every measured stretch, the
+stress that `FEMEntity.get_cauchy_stress` returns at the deformation gradient of the measurement gives the nominal
+stress of the closed form to a relative 1.2e-13.
+
 ### Limitations
 
 * Only the explicit FEM solver supports `Yeoh`, `MooneyRivlin` and `Ogden`. The implicit solver raises when it compiles
@@ -126,8 +151,6 @@ sigma = box.get_cauchy_stress()  # (n_elements, 3, 3), Pa, world frame
   MPM, SPH and PBD, and the SAP and IPC couplers, are left for a later release. The coupler pushes the surface vertices
   alone, so a rigid geom narrower than the spacing of the surface vertices passes between them: the mesh of a grasped
   object is refined (`nobisect=False` and `maxvolume`), as in the example.
-* The force the legacy coupler applies back on the rigid links is upstream's, computed from shares of the triangle
-  masses, and differs from the force on the vertices that the sensor reports.
 * A refined mesh has small elements, which need a short substep under the explicit solver. The grasp example uses the
   implicit solver and the `linear_corotated` model for this reason.
 
