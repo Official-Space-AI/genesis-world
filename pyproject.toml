@@ -1,6 +1,7 @@
-# Modified by SpaceAI (2026): marked the version of the SpaceAI fork with a local version label and added the extra "grasp".
+# Modified by SpaceAI (2026): marked the version of the SpaceAI fork with a local version label, added the extra "grasp" and
+# declared the license in the package metadata.
 [build-system]
-requires = ["setuptools", "wheel", "cython>=3.0.0", "numpy>=1.26.4"]
+requires = ["setuptools>=77", "wheel", "cython>=3.0.0", "numpy>=1.26.4"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,6 +9,8 @@ name = "genesis-world"
 version = "1.5.0+spaceai.1.0.0"
 description = "A universal and generative physics engine"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.15"
 dependencies = [
     "psutil",
