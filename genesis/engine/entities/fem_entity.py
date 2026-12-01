@@ -621,7 +621,8 @@ class FEMEntity(DynamicTextureMixin, Entity):
         Returns
         -------
         stresses : torch.Tensor, shape ([M,] N, 3, 3)
-            The symmetric Cauchy stress tensor of each element.
+            The Cauchy stress tensor of each element. It is symmetric for every model but the linear one, whose P is
+            linear in F, so that P F^T is not symmetric under a general deformation.
         """
         elements_idx = self._get_global_idx(elements_idx_local, self.n_elements, self._el_start, unsafe=True)
         return self._solver.get_elements_stress(elements_idx, envs_idx)

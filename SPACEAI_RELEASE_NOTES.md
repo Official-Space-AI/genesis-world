@@ -23,7 +23,9 @@ stress of the FEM elements. With them, the FEM solver offers six elastic models:
   entity.
   * The stress is sigma = P F^T / J. P is the first Piola-Kirchhoff stress of the constitutive model at the current
     deformation gradient F, and J = det(F).
-  * The unit is Pa and the frame is the world frame. The tensor is symmetric.
+  * The unit is Pa and the frame is the world frame. The tensor is symmetric for every model but `linear`, whose
+    first Piola-Kirchhoff stress is linear in F, so that its Cauchy stress is not symmetric under a general
+    deformation.
   * The shape is `(n_envs, n_elements, 3, 3)` for a scene with parallel environments, and `(n_elements, 3, 3)` for a
     scene without them, as for the other getters of Genesis.
   * The result depends on the current vertex positions alone, whichever FEM solver runs. The getter works for all six
