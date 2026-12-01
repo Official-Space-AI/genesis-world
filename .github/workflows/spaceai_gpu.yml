@@ -1,0 +1,80 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 SpaceAI
+# SPDX-License-Identifier: Apache-2.0
+# Added by SpaceAI (2026) to the fork of Genesis: the GPU tests of the fork, on a self-hosted runner of SpaceAI.
+#
+# The jobs run only once the repository variable SPACEAI_GPU_RUNNER is 'true', and never on pull requests: a public
+# repository would otherwise run the code of any fork on the machine of the runner. SPACEAI_GPU_PYTHON names the
+# Python of the runner, an environment with the 'dev' and 'grasp' extras and a CUDA build of torch.
+name: SpaceAI GPU
+
+on:
+  push:
+    branches:
+      - "spaceai/**"
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Test profile: 'fork' (the suites the fork changes) or 'full' (every test)"
+        default: fork
+        type: choice
+        options:
+          - fork
+          - full
+      upstream_target:
+        description: "Also replay the fork onto this Genesis release ('latest', a tag such as v1.6.0, 'main', or empty)"
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spaceai-gpu
+  cancel-in-progress: false
+
+jobs:
+  gpu-suite:
+    if: vars.SPACEAI_GPU_RUNNER == 'true'
+    runs-on: [self-hosted, linux, x64, spaceai-gpu]
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tests on every GPU, normal and debug mode
+        env:
+          PYTHON: ${{ vars.SPACEAI_GPU_PYTHON }}
+        run: .github/workflows/scripts/spaceai_gpu_suite.sh -r HEAD -p "${{ inputs.profile || 'fork' }}" -d -o "$RUNNER_TEMP/gpu"
+      - name: Summary
+        if: always()
+        run: cat "$RUNNER_TEMP/gpu/SUMMARY.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gpu-suite
+          path: ${{ runner.temp }}/gpu
+
+  upstream-compat:
+    if: vars.SPACEAI_GPU_RUNNER == 'true' && github.event_name == 'workflow_dispatch' && inputs.upstream_target != ''
+    needs: gpu-suite
+    runs-on: [self-hosted, linux, x64, spaceai-gpu]
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Replay the fork onto the newer Genesis and test it
+        env:
+          PYTHON: ${{ vars.SPACEAI_GPU_PYTHON }}
+          TARGET: ${{ inputs.upstream_target }}
+        run: |
+          git config user.name "SpaceAI CI"
+          git config user.email "ci@invalid"
+          if [ "$TARGET" = latest ]; then
+            .github/workflows/scripts/spaceai_upstream_compat.sh -b HEAD | tee "$RUNNER_TEMP/compat.md"
+          else
+            .github/workflows/scripts/spaceai_upstream_compat.sh -b HEAD -t "$TARGET" | tee "$RUNNER_TEMP/compat.md"
+          fi
+      - name: Summary
+        if: always()
+        run: cat "$RUNNER_TEMP/compat.md" >> "$GITHUB_STEP_SUMMARY"

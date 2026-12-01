@@ -1,0 +1,99 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 SpaceAI
+# SPDX-License-Identifier: Apache-2.0
+# Added by SpaceAI (2026) to the fork of Genesis: the checks of the branches of the fork, on GitHub-hosted runners.
+name: SpaceAI checks
+
+on:
+  pull_request:
+    branches:
+      - "spaceai/**"
+  push:
+    branches:
+      - "spaceai/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spaceai-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Ruff
+        run: |
+          pip install ruff==0.14.11
+          ruff check .
+          ruff format --check .
+      - name: Mypy on the modules of the fork
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install -e ".[grasp]" mypy==1.19.1 types-PyYAML==6.0.12.20250915
+          .github/workflows/scripts/spaceai_mypy.sh
+
+  tests-cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install -e ".[dev,grasp]"
+      - name: Tests of the fork
+        run: |
+          pytest --backend cpu -n 4 -p no:cacheprovider --junitxml=junit.xml \
+            "tests/deformable/test_fem.py::test_cauchy_stress" \
+            "tests/deformable/test_fem.py::test_explicit_models_rest_on_ground" \
+            "tests/deformable/test_fem.py::test_legacy_coupler_rigid_fem_reaction" \
+            "tests/particles/test_mpm.py::test_cauchy_stress" \
+            "tests/sensors/test_contact.py::test_deformable_vertices_force" \
+            "tests/sensors/test_api.py" \
+            "tests/core/test_recorders.py::test_grasp_data_writer"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit-cpu
+          path: junit.xml
+
+  sbom:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Environment of the package
+        run: |
+          python -m venv /tmp/sbom-env
+          /tmp/sbom-env/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch
+          /tmp/sbom-env/bin/pip install ".[grasp]"
+      - name: CycloneDX bill of materials and licenses
+        run: |
+          pip install cyclonedx-bom==9.0.2 pip-licenses==5.5.5
+          cyclonedx-py environment --pyproject pyproject.toml --of JSON -o sbom.cdx.json /tmp/sbom-env
+          pip-licenses --python /tmp/sbom-env/bin/python --format=json --with-urls > licenses.json
+      - name: SPDX bill of materials
+        uses: anchore/sbom-action@v0
+        with:
+          path: /tmp/sbom-env
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: |
+            sbom.cdx.json
+            sbom.spdx.json
+            licenses.json
