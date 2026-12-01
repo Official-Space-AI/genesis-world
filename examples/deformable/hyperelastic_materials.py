@@ -43,7 +43,7 @@ def main():
     materials = {
         "Yeoh": gs.materials.FEM.Yeoh(c10=2e4, c20=-1e3, c30=1e2, nu=NU, rho=RHO),
         "Mooney-Rivlin": gs.materials.FEM.MooneyRivlin(c10=1.5e4, c01=5e3, nu=NU, rho=RHO),
-        "Ogden": gs.materials.FEM.Ogden(mus=(3e4, 1e3, -1e3), alphas=(1.5, 5.0, -2.0), nu=NU, rho=RHO),
+        "Ogden": gs.materials.FEM.Ogden(mus=(3.7e4, 1e3, -1e3), alphas=(2.0, 4.0, -2.0), nu=NU, rho=RHO),
     }
     cubes = {
         name: scene.add_entity(
