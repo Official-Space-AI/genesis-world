@@ -2,8 +2,17 @@
 
 ## v1.0.0-spaceai
 
-This fork adds three constitutive models to the FEM solver of Genesis, Yeoh, Ogden and Mooney-Rivlin, and getters of
-the Cauchy stress and of the von Mises stress of the FEM elements and of the MPM particles.
+This fork adds to Genesis the components that generate grasp data of deformable objects with their physical ground
+truth:
+
+* three constitutive models of the FEM solver, Yeoh, Ogden and Mooney-Rivlin;
+* getters of the Cauchy stress, of the von Mises stress and of the deformation gradient of the FEM elements and of the
+  MPM particles;
+* `DeformableContact`, a sensor of the contact force, pressure and slip ratio of each vertex of a FEM entity touched by
+  rigid geoms;
+* `GraspDataFile`, a recorder writing camera images and physical quantities on one timeline into an HDF5 file with a
+  YAML description;
+* examples of the three models and of the recording of a grasp.
 
 The three models are the basic implementation of the open-source layer. The models Genesis already had (`linear`,
 `linear_corotated`, `stable_neohookean` for FEM, `corotation`, `neohooken` and the plastic materials for MPM) are
@@ -16,7 +25,8 @@ unchanged.
 * Branch: `spaceai/v1.0`. Tag: `v1.0.0-spaceai`.
 * Package version: `1.5.0+spaceai.1.0.0`, which `gs.__version__` reports. The local label `spaceai.1.0.0` tells the fork
   from upstream `1.5.0`; to a version requirement, such as `genesis-world==1.5.0`, both are the same version.
-* Dependencies: unchanged from upstream v1.5.0.
+* Dependencies: those of upstream v1.5.0, plus the optional extra `grasp` (h5py, BSD-3-Clause, and PyYAML, MIT) that
+  the `GraspDataFile` recorder needs. A plain install pulls neither.
 
 ### New features
 
@@ -41,6 +51,24 @@ unchanged.
 * `FEMEntity.get_von_mises_stress` and `MPMEntity.get_von_mises_stress`: the von Mises equivalent stress,
   sqrt(3/2 s : s) with s the deviator of the symmetric part of the Cauchy stress, as a measure of the risk of damage.
   `genesis.utils.geom.von_mises_stress` computes it from any stress tensor.
+* `FEMEntity.get_deformation_gradient` and `MPMEntity.get_deformation_gradient`: the deformation gradient F of the
+  elements at the current vertex positions, and that of the particles (its elastic part for a plastic material), of
+  shape `(n_envs, n, 3, 3)`.
+* `gs.sensors.DeformableContact(entity_idx=...)`: a sensor of the contact of each vertex of a FEM entity with the rigid
+  geoms, averaged over the step. Its reading holds, per vertex in the order of the vertices of the entity:
+  * `force`: the force the rigid geoms exert on the vertex, in N, in the world frame;
+  * `normal_force`: its part along the normals of the geoms, in N;
+  * `pressure`: the normal force over a third of the area of the incident surface triangles whose vertices are all in
+    contact, in Pa;
+  * `slip_ratio`: the tangential force over the largest one the friction of the geoms bears, from 0 (sticking without
+    tangential load) to 1 (sliding).
+  The legacy coupler, the default one, records the momentum it gives each surface vertex, with the mass of the vertex,
+  and `LegacyCoupler.get_fem_verts_contact` returns the force, the normal force and the slip ratio of every vertex.
+* `gs.recorders.GraspDataFile(filename=..., metadata=..., compression=True)`: a recorder for `scene.add_recorder`. Each
+  sample is a dict of arrays, nested or not, such as camera images and the stress, deformation gradient and contact of
+  an entity. Each array becomes an HDF5 dataset whose first axis is the sample, beside a `time` dataset, and the data
+  goes to disk as it comes. A YAML file next to it lists the datasets, the number of samples, the time between them,
+  the Genesis version and the user metadata.
 * The explicit FEM solver now supports the `linear_corotated` model, linearized about the rotation of the polar
   decomposition of F. In upstream v1.5.0, this model raises under the explicit solver.
 
@@ -94,6 +122,14 @@ sigma = box.get_cauchy_stress()  # (n_elements, 3, 3), Pa, world frame
 * The explicit solver needs a substep short enough for the stiffness and the element size, as for the other models.
   A nearly incompressible material (nu close to 0.5) has a large bulk modulus and needs a much shorter substep.
 * The gradients of the new models through a differentiable rollout are not validated in this release.
+* `DeformableContact` reads the contacts of FEM entities with rigid geoms under the legacy coupler. The contacts with
+  MPM, SPH and PBD, and the SAP and IPC couplers, are left for a later release. The coupler pushes the surface vertices
+  alone, so a rigid geom narrower than the spacing of the surface vertices passes between them: the mesh of a grasped
+  object is refined (`nobisect=False` and `maxvolume`), as in the example.
+* The force the legacy coupler applies back on the rigid links is upstream's, computed from shares of the triangle
+  masses, and differs from the force on the vertices that the sensor reports.
+* A refined mesh has small elements, which need a short substep under the explicit solver. The grasp example uses the
+  implicit solver and the `linear_corotated` model for this reason.
 
 ### Correspondence with the project plan
 
@@ -104,7 +140,15 @@ sigma = box.get_cauchy_stress()  # (n_elements, 3, 3), Pa, world frame
   enumeration and a stress function and an energy function per model, which the three models follow.
 * The Ogden model has three terms, the number the reference implementation of the dataset labels uses.
 * The Mooney-Rivlin parameters C1 and C2 of the project plan are `c10` and `c01`.
-* The project plan names the stress getter `get_cauchy_stress()`, which both FEM and MPM entities provide.
+* The project plan names the stress getter `get_cauchy_stress()`, which both FEM and MPM entities provide, with the von
+  Mises stress beside it.
+* The project plan describes a contact sensor that inherits the `Sensor[...]` generic. `DeformableContactSensor`
+  inherits `SimpleSensor[...]`, the subclass of `Sensor` for the sensors read every step, and registers itself through
+  its options class. The contact search is that of the legacy coupler, the signed distance of the vertices to the rigid
+  geoms, rather than a bounding volume hierarchy.
+* The project plan describes a data recorder that inherits `Recorder` with `@register_recording`. `GraspDataRecorder`
+  does so, for the options `gs.recorders.GraspDataFile`.
+* The project plan places the sensors under `sensors/`. Genesis v1.5.0 holds them in `genesis/engine/sensors/`.
 
 ### Installation
 
@@ -120,6 +164,21 @@ cd genesis-world
 pip install -e ".[dev]"
 ```
 
+The `GraspDataFile` recorder needs the extra `grasp`:
+
+```bash
+pip install "genesis-world[grasp] @ git+https://github.com/Official-Space-AI/genesis-world@v1.0.0-spaceai"
+```
+
+### Examples
+
+* `examples/deformable/hyperelastic_materials.py`: a cube of each of the three models rests on the ground, and the
+  script prints its height, its mean vertical stress against the static balance -rho * g * z_c, and its largest von
+  Mises stress.
+* `examples/sensors/grasp_data_franka.py`: a Franka arm grasps and lifts a FEM cube while `GraspDataFile` records at
+  20 Hz the RGB, depth and segmentation images of a camera, the positions, stress, von Mises stress and deformation
+  gradient of the cube, the reading of `DeformableContact` and the joint positions of the arm.
+
 ### Modified files
 
 Under section 4(b) of the Apache License 2.0, each file this fork changes carries a notice at its top.
@@ -132,29 +191,47 @@ Under section 4(b) of the Apache License 2.0, each file this fork changes carrie
 * `genesis/engine/solvers/mpm_solver.py`
 * `genesis/engine/entities/mpm_entity.py`
 * `genesis/utils/geom.py`
+* `genesis/engine/couplers/legacy_coupler.py`
+* `genesis/engine/sensors/deformable_contact.py` (new)
+* `genesis/engine/sensors/__init__.py`
+* `genesis/options/sensors/options.py`
+* `genesis/recorders/file_writers.py`
+* `genesis/options/recorders.py`
 * `genesis/version.py`
 * `pyproject.toml`
+* `examples/deformable/hyperelastic_materials.py` (new)
+* `examples/sensors/grasp_data_franka.py` (new)
 * `tests/deformable/test_fem.py`
 * `tests/particles/test_mpm.py`
+* `tests/sensors/test_contact.py`
+* `tests/sensors/test_api.py`
+* `tests/core/test_recorders.py`
+* `tests/test_examples.py`
 * `SPACEAI_RELEASE_NOTES.md` (new)
 
 ### Tests
 
-New tests in `tests/deformable/test_fem.py` and `tests/particles/test_mpm.py`:
+New tests:
 
 * `test_hyperelastic_material_parameters`: derived mu0, k, E and Lame parameters, and refusal of invalid parameters.
 * `test_cauchy_stress` (FEM): zero stress at rest, the reference values of the three new models, the closed forms of
-  the other models, the von Mises stress, agreement with linear elasticity under small strains, and rotation
-  invariance. It runs with and without parallel environments, and under the implicit solver for the models it supports.
+  the other models, the von Mises stress, the deformation gradient, agreement with linear elasticity under small
+  strains, and rotation invariance. It runs with and without parallel environments, and under the implicit solver for the models it supports.
 * `test_cauchy_stress` (MPM): the active stress of a muscle at rest, and the stress of the particles inside a cube given
   a uniform velocity gradient, an expansion by 15% in volume and a shear with a rotation, against the closed form of
-  each material at the deformation gradient the gradient yields.
+  each material at the deformation gradient the gradient yields, and that deformation gradient.
 * `test_hyperelastic_stress_is_energy_gradient`: P against the finite differences of the energy, at a generic
   deformation and at one with two equal stretches.
 * `test_explicit_models_rest_on_ground`: a cube of each FEM model falls on the ground and comes to rest. The
   test checks no penetration, rest, and the static balance of the mean vertical stress, -rho * g * z_c.
+* `test_deformable_vertices_force` (`tests/sensors/test_contact.py`): a FEM cube resting on the ground, whose normal
+  forces carry its weight and whose pressure is its weight over its base, then sliding, where the vertices in contact
+  take the Coulomb friction against the motion with a slip ratio of 1. It runs with and without parallel environments.
+* `test_grasp_data_writer` (`tests/core/test_recorders.py`): camera images, positions and an IMU reading recorded
+  together, the time of each sample, the last sample against the state the run ends at, and the YAML description.
 
 The tests pass on the CPU backend and on the CUDA backend (NVIDIA RTX PRO 6000 Blackwell), together with the existing
-FEM, muscle, gradient and coupling tests that build FEM entities (75 tests on CUDA). Each bound is set at 1.5 to 5 times
-the worst value measured over both backends. The two backends agree to rounding: a cube resting on the ground gives the
-same mean vertical stress in double precision to a relative 1e-10.
+tests of the sensors, FEM, MPM, coupling and gradient suites: 159 tests on each backend, 5 of them skipped for the ray
+tracer, which is not installed. The two examples run as tests too. Each bound is set at 1.5 to 5 times the worst value
+measured over both backends. The two backends agree to rounding: a cube resting on the ground gives the same mean
+vertical stress in double precision to a relative 1e-10.
