@@ -1,4 +1,4 @@
-# Modified by SpaceAI (2026): added the particle stress getter 'get_particles_stress'.
+# Modified by SpaceAI (2026): added the particle getters 'get_particles_stress' and 'get_particles_F'.
 from collections.abc import Iterator, Sequence
 from enum import auto
 from typing import TYPE_CHECKING, ClassVar
@@ -660,6 +660,11 @@ Please decrease the simulation timestep or adjust the material parameters."""
             particles_idx, envs_idx, stresses, self.mpm_state, self.mpm_info, self._mpm_materials
         )
         return stresses[0] if self.n_envs == 0 else stresses
+
+    def get_particles_F(self, particles_idx=None, envs_idx=None, *, copy: bool | None = True) -> torch.Tensor:
+        """Get the deformation gradient of some particles (see 'MPMEntity.get_deformation_gradient')."""
+        tensor = self._read_data(self.mpm_state.particles.F, envs_idx, particles_idx, copy=copy)
+        return tensor[0] if self.n_envs == 0 else tensor
 
     def get_particles_actu(self, particles_idx=None, envs_idx=None, *, copy: bool | None = True) -> torch.Tensor:
         """Get the actuation of some particles (see 'set_particles_actu')."""

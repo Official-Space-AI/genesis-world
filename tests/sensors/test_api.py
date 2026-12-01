@@ -1,3 +1,4 @@
+# Modified by SpaceAI (2026): the test of all the registered sensors adds the sensor 'DeformableContact'.
 import importlib
 import sys
 import textwrap
@@ -475,6 +476,13 @@ def test_add_and_read_all_registered_sensors():
             pos=(0.2, 0.0, 0.1),
         )
     )
+    soft_box = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(-0.3, 0.0, 0.05),
+        ),
+        material=gs.materials.FEM.Elastic(),
+    )
 
     sensors = []
 
@@ -485,6 +493,10 @@ def test_add_and_read_all_registered_sensors():
         if issubclass(option_cls, gs.sensors.RigidSensorOptionsMixin):
             sensor_kwargs.update(
                 entity_idx=box.idx,
+            )
+        if issubclass(option_cls, gs.sensors.DeformableContact):
+            sensor_kwargs.update(
+                entity_idx=soft_box.idx,
             )
         if issubclass(option_cls, gs.sensors.Raycaster):
             sensor_kwargs.update(

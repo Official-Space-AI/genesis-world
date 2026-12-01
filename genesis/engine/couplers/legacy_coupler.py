@@ -1,6 +1,7 @@
+# Modified by SpaceAI (2026): the contact of the FEM surface vertices with the rigid geoms is recorded per vertex.
 import math
 from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 import torch
@@ -57,6 +58,7 @@ from genesis.utils.misc import (
     BuildableMixin,
     get_gpu_core_count,
     qd_from_torch,
+    qd_to_torch,
     qd_to_numpy,
     tensor_to_array,
 )
@@ -80,6 +82,9 @@ if TYPE_CHECKING:
 PBD_PARTICLES = Size("pbd_particles")
 # The arrays of the coupling of the rigid geoms with the PBD particles, which a scene without it leaves out
 RIGID_PBD = "rigid_pbd"
+FEM_VERTICES = Size("fem_vertices")
+# The arrays of the contacts of the rigid geoms with the FEM vertices, which a scene without their coupling leaves out
+RIGID_FEM = "rigid_fem"
 
 
 # The segments of the surfaces of the FEM entities and of the rigid geoms, which a scene without their coupling with
@@ -100,6 +105,17 @@ RIGID_LINKS = Size("rigid_links")
 RIGID_GEOMS = Size("rigid_geoms")
 # The points of the quadrature of a segment (see func_segment_volume)
 QUAD_POINTS = Size("quad_points")
+
+
+class FEMVertsContact(NamedTuple):
+    """The contact of the vertices of the FEM solver with the rigid geoms (see 'LegacyCoupler.get_fem_verts_contact')."""
+
+    force: torch.Tensor
+    """The force the rigid geoms exert on each vertex, in N in the world frame."""
+    normal_force: torch.Tensor
+    """The part of the force along the normals of the geoms, in N."""
+    slip_ratio: torch.Tensor
+    """The tangential force over the largest one the friction of the geoms bears, from 0 to 1."""
 
 
 class SPHSegments(Data, kind=DataKind.SCRATCH, shape=(PARTICLES, ENVS)):
@@ -216,12 +232,21 @@ class LegacyCouplerState(Data, kind=DataKind.STATE):
 
     The PBD particles animated by a rigid link follow the point `pbd_attach_local_pos` of the link
     `pbd_attach_link_idx`, -1 for none.
+
+    The rigid geoms give each vertex of the FEM entities the momentum `fem_contact_impulse` over the current step, in the
+    world frame, `fem_contact_normal_impulse` along the normals of the geoms and `fem_contact_tangent_impulse` across
+    them. `fem_contact_friction_bound` is the tangential momentum the friction of the geoms can take from the vertex over
+    the step, which a vertex sliding on a geom without restitution reaches.
     """
 
     # The error flags of each env, which no kernel of the coupler raises (see 'ErrnoMixin.register_errors')
     errno: qd.Tensor = field(int, shape=(ENVS,))
     pbd_attach_link_idx: qd.Tensor = field(int, shape=(PBD_PARTICLES, ENVS), labels=RIGID_PBD)
     pbd_attach_local_pos: qd.Tensor = field((float, 3), shape=(PBD_PARTICLES, ENVS), labels=RIGID_PBD)
+    fem_contact_impulse: qd.Tensor = field((float, 3), shape=(FEM_VERTICES, ENVS), labels=RIGID_FEM)
+    fem_contact_normal_impulse: qd.Tensor = field(float, shape=(FEM_VERTICES, ENVS), labels=RIGID_FEM)
+    fem_contact_tangent_impulse: qd.Tensor = field((float, 3), shape=(FEM_VERTICES, ENVS), labels=RIGID_FEM)
+    fem_contact_friction_bound: qd.Tensor = field(float, shape=(FEM_VERTICES, ENVS), labels=RIGID_FEM)
 
 
 class LegacyCouplerInfo(Data, kind=DataKind.CONSTANT):
@@ -455,13 +480,22 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         )
 
         self.legacy_coupler_state = LegacyCouplerState(
-            sizes=dict(pbd_particles=self.pbd_solver.n_particles, envs=self.n_envs_),
+            sizes=dict(
+                pbd_particles=self.pbd_solver.n_particles,
+                fem_vertices=self.fem_solver.n_vertices,
+                envs=self.n_envs_,
+            ),
             env_first=False,
-            unused=dict(rigid_pbd=not has_rigid_pbd),
+            unused=dict(rigid_pbd=not has_rigid_pbd, rigid_fem=not has_rigid_fem),
         )
         if has_rigid_pbd:
             self.legacy_coupler_state.pbd_attach_link_idx.fill(-1)
             self.legacy_coupler_state.pbd_attach_local_pos.fill(0.0)
+        if has_rigid_fem:
+            self.legacy_coupler_state.fem_contact_impulse.fill(0.0)
+            self.legacy_coupler_state.fem_contact_normal_impulse.fill(0.0)
+            self.legacy_coupler_state.fem_contact_tangent_impulse.fill(0.0)
+            self.legacy_coupler_state.fem_contact_friction_bound.fill(0.0)
         self.build_errno(self.n_envs_)
         self.register_errors(self.legacy_coupler_state.errno, {})
 
@@ -1072,6 +1106,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             )
 
         if self.fem_solver.is_active:
+            # The contacts of the FEM vertices with the rigid geoms add up over the substeps of a step
+            is_step_start = self.sim.cur_substep_global % self.sim.substeps == 0
             kernel_fem_surface_force(
                 self.fem_solver.fem_state,
                 self.mpm_solver.mpm_state,
@@ -1079,6 +1115,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.rigid_solver.dyn_state.geoms,
                 self.rigid_solver.dyn_state.links,
                 self.sph_boundaries,
+                self.legacy_coupler_state,
                 self.fem_solver.fem_info,
                 self.mpm_solver.mpm_info,
                 self.sph_solver.sph_info,
@@ -1088,7 +1125,43 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.legacy_coupler_info,
                 self.legacy_coupler_config,
                 self.rigid_solver.collider.collider_config,
+                is_step_start,
             )
+
+    def get_fem_verts_contact(self) -> FEMVertsContact:
+        """
+        Get the contact of every vertex of the FEM solver with the rigid geoms, averaged over the latest step.
+
+        The forces are those the rigid geoms exert on the vertices, in N in the world frame. A vertex out of contact, an
+        interior vertex included, reads 0 everywhere, and so does every vertex of a scene without coupled rigid geoms.
+
+        Returns
+        -------
+        contact : FEMVertsContact
+            The force on each vertex, shape ([M,] V, 3), its part along the normals of the geoms, shape ([M,] V), and the
+            slip ratio of the vertex, shape ([M,] V), the tangential force over the largest one the friction of the geoms
+            bears, from 0 for a vertex sticking without tangential load to 1 for a vertex sliding. A frictionless contact
+            slides under any tangential load, so it reads 1.
+        """
+        n_envs, n_verts = self.n_envs_, self.fem_solver.n_vertices
+        if not self.legacy_coupler_config.has_rigid_fem:
+            force = torch.zeros((n_envs, n_verts, 3), dtype=gs.tc_float, device=gs.device)
+            normal_force = slip_ratio = torch.zeros((n_envs, n_verts), dtype=gs.tc_float, device=gs.device)
+        else:
+            dt = self.sim.dt
+            force = qd_to_torch(self.legacy_coupler_state.fem_contact_impulse, transpose=True) / dt
+            normal_force = qd_to_torch(self.legacy_coupler_state.fem_contact_normal_impulse, transpose=True) / dt
+            tangent_impulse = qd_to_torch(self.legacy_coupler_state.fem_contact_tangent_impulse, transpose=True)
+            tangent_force = torch.linalg.norm(tangent_impulse, dim=-1) / dt
+            friction_bound = qd_to_torch(self.legacy_coupler_state.fem_contact_friction_bound, transpose=True) / dt
+            slip_ratio = torch.where(
+                friction_bound > gs.EPS,
+                tangent_force / friction_bound.clamp(min=gs.EPS),
+                torch.where(normal_force > gs.EPS, 1.0, 0.0),
+            )
+        if self.sim.n_envs == 0:
+            force, normal_force, slip_ratio = force[0], normal_force[0], slip_ratio[0]
+        return FEMVertsContact(force, normal_force, slip_ratio)
 
     @property
     def is_differentiable(self) -> bool:
@@ -1400,6 +1473,7 @@ def kernel_fem_surface_force(
     geoms_state: GeomsState,
     links_state: LinksState,
     sph_boundaries: SPHBoundaries,
+    legacy_coupler_state: LegacyCouplerState,
     fem_info: FEMInfo,
     mpm_info: MPMInfo,
     sph_info: SPHInfo,
@@ -1409,8 +1483,14 @@ def kernel_fem_surface_force(
     legacy_coupler_info: LegacyCouplerInfo,
     legacy_coupler_config: qd.template(),
     collider_config: qd.template(),
+    is_step_start: bool,
 ):
-    """Update the velocity of the surface vertices of the FEM entities by their collisions with the other solvers."""
+    """
+    Update the velocity of the surface vertices of the FEM entities by their collisions with the other solvers.
+
+    The momentum the rigid geoms give each vertex adds to its contacts over the step (see LegacyCouplerState), which
+    restart from zero at the first substep of the step.
+    """
     # TODO: all collisions are on vertices instead of surface and edge
     # Each surface vertex applies the couplings of its incident triangles in increasing triangle index, which
     # reproduces a serial sweep over the triangles without a write race on the vertices they share.
@@ -1426,6 +1506,12 @@ def kernel_fem_surface_force(
         # FEM <-> Rigid
         # NOTE: collision only on surface vertices
         if qd.static(legacy_coupler_config.has_rigid_fem):
+            # Each surface vertex is cleared and accumulated by its own thread
+            if is_step_start:
+                legacy_coupler_state.fem_contact_impulse[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
+                legacy_coupler_state.fem_contact_normal_impulse[i_v, i_b] = 0.0
+                legacy_coupler_state.fem_contact_tangent_impulse[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
+                legacy_coupler_state.fem_contact_friction_bound[i_v, i_b] = 0.0
             # The influence, normal and velocity of a rigid geom at the vertex are the same for all its incident
             # triangles, so they are evaluated once, and the momentum the vertex transfers is applied once.
             for i_g in range(geoms_info.needs_coup.shape[0]):
@@ -1445,6 +1531,8 @@ def kernel_fem_surface_force(
                     if influence > legacy_coupler_info.influence_min[None]:
                         vel_rigid = func_vel_at_point(geoms_info.link_idx[i_g], i_b, pos, links_state)
                         delta_mv = qd.Vector.zero(gs.qd_float, 3)
+                        vel_fem_sv_prev = vel_fem_sv
+                        friction_bound = gs.qd_float(0.0)
                         is_colliding_any = False
                         for i_s_ in range(n_tris):
                             mass = (
@@ -1456,9 +1544,28 @@ def kernel_fem_surface_force(
                             if is_colliding:
                                 # assume element mass uniformly distributed to vertices
                                 delta_mv = delta_mv + (mass / 3.0) * (vel_new - vel_fem_sv)
+                                # The friction takes at most its coefficient times the normal velocity the vertex brings
+                                rvel_normal = (vel_fem_sv - vel_rigid).dot(normal_rigid)
+                                friction_bound += geoms_info.coup_friction[i_g] * influence * qd.abs(rvel_normal)
                                 is_colliding_any = True
                             vel_fem_sv = vel_new
                         if is_colliding_any:
+                            # The contacts record the momentum the vertex gains with the mass the solver gives it
+                            mass_v = fem_info.vertices.mass[i_v]
+                            contact_mv = mass_v * (vel_fem_sv - vel_fem_sv_prev)
+                            normal_mv = contact_mv.dot(normal_rigid)
+                            impulse = legacy_coupler_state.fem_contact_impulse[i_v, i_b]
+                            normal_impulse = legacy_coupler_state.fem_contact_normal_impulse[i_v, i_b]
+                            tangent_impulse = legacy_coupler_state.fem_contact_tangent_impulse[i_v, i_b]
+                            friction_bound_sum = legacy_coupler_state.fem_contact_friction_bound[i_v, i_b]
+                            legacy_coupler_state.fem_contact_impulse[i_v, i_b] = impulse + contact_mv
+                            legacy_coupler_state.fem_contact_normal_impulse[i_v, i_b] = normal_impulse + normal_mv
+                            legacy_coupler_state.fem_contact_tangent_impulse[i_v, i_b] = (
+                                tangent_impulse + contact_mv - normal_mv * normal_rigid
+                            )
+                            legacy_coupler_state.fem_contact_friction_bound[i_v, i_b] = (
+                                friction_bound_sum + mass_v * friction_bound
+                            )
                             func_add_external_wrench(
                                 geoms_info.link_idx[i_g],
                                 i_b,

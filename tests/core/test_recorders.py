@@ -1,3 +1,4 @@
+# Modified by SpaceAI (2026): added the test of the recorder 'GraspDataFile'.
 import csv
 import pathlib
 import subprocess
@@ -306,6 +307,82 @@ def test_file_writers(tmp_path):
     is_paused = False
     scene.step()
     assert scene.timings["period"] > timings["step"] > 0.0
+
+
+@pytest.mark.required
+def test_grasp_data_writer(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    yaml = pytest.importorskip("yaml")
+    STEPS = 10
+    DT = 1e-2
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+        ),
+        show_viewer=False,
+        show_FPS=False,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.2),
+        ),
+    )
+    imu = scene.add_sensor(
+        gs.sensors.IMU(
+            entity_idx=box.idx,
+        ),
+    )
+    camera = scene.add_camera(
+        res=(64, 48),
+        pos=(1.0, 1.0, 1.0),
+        lookat=(0.0, 0.0, 0.1),
+        GUI=False,
+    )
+    h5_file = tmp_path / "grasp.h5"
+    scene.add_recorder(
+        data_func=lambda: {
+            "camera": dict(
+                zip(("rgb", "depth", "segmentation"), camera.render(rgb=True, depth=True, segmentation=True))
+            ),
+            "box": {"pos": box.get_pos()},
+            "imu": imu.read(),
+        },
+        rec_options=gs.recorders.GraspDataFile(
+            filename=h5_file,
+            metadata={"object": "box", "size": 0.1},
+        ),
+    )
+    scene.build()
+
+    for _ in range(STEPS):
+        scene.step()
+    scene.stop_recording()
+
+    # The images and the physical quantities of each sample share one timeline, the state before each step and the
+    # state the run stopped at, the last sample being what the scene shows at the end
+    rgb, depth, segmentation, _ = camera.render(rgb=True, depth=True, segmentation=True)
+    with h5py.File(h5_file, "r") as data_file:
+        assert_allclose(data_file["time"][:], DT * np.arange(STEPS + 1), tol=gs.EPS)
+        assert_equal(data_file["camera/rgb"][-1], rgb)
+        assert_allclose(data_file["camera/depth"][-1], depth, tol=gs.EPS)
+        assert_equal(data_file["camera/segmentation"][-1], segmentation)
+        assert_allclose(data_file["box/pos"][-1], box.get_pos(), tol=gs.EPS)
+        assert_allclose(data_file["imu/lin_acc"][-1], imu.read().lin_acc, tol=gs.EPS)
+        assert data_file["box/pos"][0, 2] > data_file["box/pos"][-1, 2]
+        datasets_shape = {path: list(data_file[path].shape[1:]) for path in ("camera/rgb", "box/pos", "imu/mag")}
+
+    with open(tmp_path / "grasp.yaml", encoding="utf-8") as metadata_file:
+        description = yaml.safe_load(metadata_file)
+    assert description["n_samples"] == STEPS + 1
+    assert_allclose(description["sample_dt"], DT, tol=gs.EPS)
+    assert description["metadata"] == {"object": "box", "size": 0.1}
+    for path, shape in datasets_shape.items():
+        assert description["datasets"][path]["shape"] == shape
 
 
 def _stop_recording_then_exit_child(args: list[str]):

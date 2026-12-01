@@ -1,4 +1,4 @@
-# Modified by SpaceAI (2026): added the stress getters 'get_cauchy_stress' and 'get_von_mises_stress'.
+# Modified by SpaceAI (2026): added the getters 'get_cauchy_stress', 'get_von_mises_stress' and 'get_deformation_gradient'.
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -649,6 +649,27 @@ class FEMEntity(DynamicTextureMixin, Entity):
             The von Mises equivalent stress of each element.
         """
         return gu.von_mises_stress(self.get_cauchy_stress(elements_idx_local, envs_idx))
+
+    @gs.assert_built
+    def get_deformation_gradient(self, elements_idx_local=None, envs_idx=None):
+        """
+        Get the deformation gradient F of some elements, the map from their rest edges to their current ones.
+
+        Parameters
+        ----------
+        elements_idx_local : None | int | array_like, shape (N,)
+            Index of the elements relative to this entity, the same in every environment. If None, all elements will be
+            considered. Defaults to None.
+        envs_idx : None | int | array_like, shape (M,), optional
+            The indices of the environments to get. If None, all environments will be considered. Defaults to None.
+
+        Returns
+        -------
+        Fs : torch.Tensor, shape ([M,] N, 3, 3)
+            The deformation gradient of each element, the identity at rest.
+        """
+        elements_idx = self._get_global_idx(elements_idx_local, self.n_elements, self._el_start, unsafe=True)
+        return self._solver.get_elements_F(elements_idx, envs_idx)
 
     def get_el2v(self):
         """

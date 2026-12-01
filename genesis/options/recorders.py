@@ -1,3 +1,4 @@
+# Modified by SpaceAI (2026): added the options of the recorder 'GraspDataFile'.
 from typing import Annotated, Any, Literal
 
 import av
@@ -128,6 +129,39 @@ class NPZFile(BaseFileWriterOptions):
     """
 
     filename: PathType = Field(pattern=r"(?i).*\.npz$")
+
+
+class GraspDataFile(BaseFileWriterOptions):
+    """
+    Stream the data of every sampled step into an HDF5 file on one timeline, with a YAML file describing it.
+
+    The data is a dict of arrays, nested or not, such as the images of a camera (RGB, depth, segmentation) and the
+    physical ground truth of a grasp (stress, contact forces, deformation gradient). A named tuple, such as the reading
+    of a sensor, counts as a dict of its fields. Each array becomes a dataset of the file whose first axis is the
+    sample, at the path joining its keys with '/', and the dataset 'time' holds the time of each sample in seconds.
+    Every sample holds the same keys, each array keeping its shape and its dtype. The data goes to disk as it comes, so
+    a long recording takes no memory.
+
+    The YAML file, at the path of the HDF5 file with the extension '.yaml', lists the datasets with their shape and
+    dtype, the number of samples, the time between them and the version of Genesis, then the user metadata. Recording
+    requires the optional dependencies h5py and PyYAML (`pip install "genesis-world[grasp]"`).
+
+    Parameters
+    ----------
+    filename : str
+        The path of the .h5 or .hdf5 file.
+    metadata : dict, optional
+        A free-form description of the recording written to the YAML file, such as the object, the gripper and the
+        material parameters. Its values must be plain Python values. Defaults to an empty dict.
+    compression : bool, optional
+        Whether to compress the datasets with gzip. Compression makes the files of images and smooth fields several
+        times smaller, at the cost of CPU time in the writer thread, which may lag behind a fast simulation and then
+        hold the samples in memory until it catches up. Defaults to True.
+    """
+
+    filename: PathType = Field(pattern=r"(?i).*\.(h5|hdf5)$")
+    metadata: dict[str, Any] = Field(default_factory=dict, strict=False)
+    compression: StrictBool = True
 
 
 class TrajectoryFile(BaseFileWriterOptions):

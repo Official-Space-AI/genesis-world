@@ -1,4 +1,4 @@
-# Modified by SpaceAI (2026): added the Yeoh, Mooney-Rivlin and Ogden models and the element stress getter.
+# Modified by SpaceAI (2026): added the Yeoh, Mooney-Rivlin and Ogden models and the element stress and deformation gradient getters.
 from collections.abc import Iterator
 from enum import IntEnum, auto
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
@@ -1187,6 +1187,14 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         )
         kernel_get_elements_stress(elements_idx, envs_idx, stresses, self.fem_state, self.fem_info, self.fem_config)
         return stresses[0] if self.n_envs == 0 else stresses
+
+    def get_elements_F(self, elements_idx=None, envs_idx=None):
+        """Get the deformation gradient of some elements (see 'FEMEntity.get_deformation_gradient')."""
+        Fs, elements_idx, envs_idx = self._sanitize_io_variables(
+            None, elements_idx, self.n_elements, "elements_idx", envs_idx, (3, 3), batched_idx=True
+        )
+        kernel_get_elements_F(elements_idx, envs_idx, Fs, self.fem_state, self.fem_info)
+        return Fs[0] if self.n_envs == 0 else Fs
 
     @gs.assert_built
     @mutates
@@ -3363,6 +3371,23 @@ def kernel_get_elements_stress(
         sigma = P @ F.transpose() / J
         for i_r, i_c in qd.static(qd.ndrange(3, 3)):
             stresses[i_b_, i_e_, i_r, i_c] = sigma[i_r, i_c]
+
+
+@qd.kernel(fastcache=True)
+def kernel_get_elements_F(
+    elements_idx: qd.types.ndarray(),
+    envs_idx: qd.types.ndarray(),
+    Fs: qd.types.ndarray(),
+    fem_state: FEMState,
+    fem_info: FEMInfo,
+):
+    """Get the deformation gradient of some elements at the current positions of their vertices."""
+    for i_e_, i_b_ in qd.ndrange(elements_idx.shape[1], envs_idx.shape[0]):
+        i_e = elements_idx[i_b_, i_e_]
+        i_b = envs_idx[i_b_]
+        _, F = func_element_J_F(i_e, i_b, fem_state.vertices.pos, fem_info)
+        for i_r, i_c in qd.static(qd.ndrange(3, 3)):
+            Fs[i_b_, i_e_, i_r, i_c] = F[i_r, i_c]
 
 
 @qd.kernel(fastcache=True)

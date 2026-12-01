@@ -1,10 +1,11 @@
+# Modified by SpaceAI (2026): added the test of the sensor 'DeformableContact'.
 import numpy as np
 import pytest
 
 import genesis as gs
 import genesis.utils.geom as gu
 
-from ..utils.assertions import assert_allclose
+from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.required
@@ -249,3 +250,72 @@ def test_filter_link_idx(show_viewer, tol):
     # filtering the floor must change the result
     with np.testing.assert_raises(AssertionError):
         assert_allclose(force[1], force_filtered[1], tol=tol)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
+def test_deformable_vertices_force(n_envs, show_viewer):
+    BOX_SIZE = 0.1
+    RHO = 1000.0
+    GRAVITY = 9.81
+    VEL_X = 1.0
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-2,
+            substeps=10,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        fem_options=gs.options.FEMOptions(
+            damping=20.0,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.4, -0.4, 0.3),
+            camera_lookat=(0.0, 0.0, 0.05),
+        ),
+        show_viewer=show_viewer,
+    )
+    ground = scene.add_entity(
+        morph=gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(0.0, 0.0, 0.07),
+        ),
+        material=gs.materials.FEM.Elastic(
+            E=1e5,
+            nu=0.3,
+            rho=RHO,
+        ),
+    )
+    sensor = scene.add_sensor(
+        gs.sensors.DeformableContact(
+            entity_idx=box.idx,
+        )
+    )
+    scene.build(n_envs=n_envs)
+
+    # At rest on the ground, the normal forces on the bottom vertices carry the weight of the box, the pressure being its
+    # weight over its base, and the friction holds the vertices well below sliding
+    weight = RHO * BOX_SIZE**3 * GRAVITY
+    for _ in range(60):
+        scene.step()
+    force, normal_force, pressure, slip_ratio = sensor.read()
+    is_in_contact = normal_force > 0.0
+    assert_equal(is_in_contact, box.get_verts_pos()[..., 2] < 0.5 * BOX_SIZE)
+    assert_allclose(normal_force.sum(dim=-1), weight, tol=5e-3)
+    assert_allclose(force.sum(dim=-2)[..., :2], 0.0, atol=1e-4 * weight)
+    assert_equal(force[~is_in_contact], 0.0)
+    pressure_mean = (pressure * is_in_contact).sum(dim=-1) / is_in_contact.sum(dim=-1)
+    assert_allclose(pressure_mean, weight / BOX_SIZE**2, tol=5e-2)
+    assert (slip_ratio < 0.2).all()
+
+    # Sliding, the vertices in contact take the Coulomb friction, against the motion
+    box.set_velocity((VEL_X, 0.0, 0.0))
+    scene.step()
+    force, normal_force, _, slip_ratio = sensor.read()
+    is_in_contact = normal_force > 0.0
+    friction_coef = ground.material.coup_friction
+    assert_allclose(force[..., 0], -friction_coef * normal_force, atol=5e-6)
+    assert_allclose(slip_ratio[is_in_contact], 1.0, tol=2e-5)

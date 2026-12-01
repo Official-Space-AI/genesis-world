@@ -1,4 +1,4 @@
-# Modified by SpaceAI (2026): marked the version of the SpaceAI fork with a local version label.
+# Modified by SpaceAI (2026): marked the version of the SpaceAI fork with a local version label and added the extra "grasp".
 [build-system]
 requires = ["setuptools", "wheel", "cython>=3.0.0", "numpy>=1.26.4"]
 build-backend = "setuptools.build_meta"
@@ -114,6 +114,11 @@ dev = [
     "imgui-bundle>=1.93.0",
     # Used for code formatting during commits
     "pre_commit",
+]
+# Writes the grasp data of the 'GraspDataFile' recorder (HDF5 file and YAML description)
+grasp = [
+    "h5py>=3.10",
+    "pyyaml",
 ]
 docs = [
     # Note that currently sphinx 7 does not work, so we must use v6.2.1. Once fixed we can use a later version.

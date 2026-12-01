@@ -1740,7 +1740,11 @@ def test_cauchy_stress(n_envs, use_implicit_solver, show_viewer):
         sigma = get_stress(entity, Fs)
         von_mises = tensor_to_array(entity.get_von_mises_stress())
         von_mises = von_mises if n_envs > 0 else von_mises[None]
-        for F, sigma_F, von_mises_F, i_b in zip(Fs, sigma, von_mises, range(len(Fs))):
+        elements_F = tensor_to_array(entity.get_deformation_gradient())
+        elements_F = elements_F if n_envs > 0 else elements_F[None]
+        for F, sigma_F, von_mises_F, elements_F_F, i_b in zip(Fs, sigma, von_mises, elements_F, range(len(Fs))):
+            # Every element of the entity takes the deformation gradient its vertices are placed with
+            assert_allclose(elements_F_F, np.broadcast_to(F, elements_F_F.shape), atol=5e-15)
             J = np.linalg.det(F)
             if material.model in SIGMA_REF:
                 sigma_ref = np.array(SIGMA_REF[material.model][i_b])

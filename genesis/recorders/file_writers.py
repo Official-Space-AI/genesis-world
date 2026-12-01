@@ -1,13 +1,16 @@
+# Modified by SpaceAI (2026): added the recorder 'GraspDataRecorder' writing HDF5 files.
 import csv
 import logging
 import os
 from collections import defaultdict
+from collections.abc import Mapping
 
 import numpy as np
 
 import genesis as gs
 from genesis.options.recorders import (
     CSVFile as CSVFileWriterOptions,
+    GraspDataFile as GraspDataFileWriterOptions,
     NPZFile as NPZFileWriterOptions,
     VideoFile as VideoFileWriterOptions,
 )
@@ -17,6 +20,15 @@ from .base_recorder import Recorder
 from .recorder_manager import register_recording
 
 LOGGER = logging.getLogger(__name__)
+
+IS_H5PY_AVAILABLE = False
+try:
+    import h5py
+    import yaml
+
+    IS_H5PY_AVAILABLE = True
+except ImportError:
+    pass
 
 
 class BaseFileWriter(Recorder):
@@ -177,6 +189,96 @@ class NPZFileWriter(BaseFileWriter):
                 f'[NPZFileWriter] Saved data with keys {list(self.all_data.keys())} to ~<"{filename}">~.'
             )
             self.all_data.clear()
+
+    @property
+    def run_in_thread(self) -> bool:
+        return True
+
+
+@register_recording(GraspDataFileWriterOptions)
+class GraspDataRecorder(BaseFileWriter):
+    """Recorder streaming the samples of a grasp into an HDF5 file on one timeline (see 'gs.recorders.GraspDataFile')."""
+
+    @gs.assert_unbuilt
+    def build(self):
+        if not IS_H5PY_AVAILABLE:
+            gs.raise_exception(
+                f"{type(self).__name__} requires h5py and PyYAML. Please install them with "
+                '`pip install "genesis-world[grasp]"`.'
+            )
+
+        super().build()
+
+    def _initialize_writer(self):
+        self._file = h5py.File(self._get_filename(), "w")
+        self._n_samples = 0
+        # The shape and the dtype of each dataset by its path, sorted, which the first sample sets. The YAML file is
+        # written from them, since h5py closes the files itself as the interpreter exits, possibly before the cleanup.
+        self._datasets_desc: dict[str, dict[str, list[int] | str]] = {}
+
+    def process(self, data, cur_time):
+        # The arrays of the sample by their path in the file, the nested dicts walked with an explicit stack
+        arrays = {"time": np.asarray(cur_time)}
+        nodes = [("", data if isinstance(data, Mapping) else {"data": data})]
+        while nodes:
+            prefix, node = nodes.pop()
+            for key, value in node.items():
+                if isinstance(value, Mapping):
+                    nodes.append((f"{prefix}{key}/", value))
+                else:
+                    arrays[f"{prefix}{key}"] = np.asarray(value)
+
+        if self._n_samples == 0:
+            self._datasets_desc = {
+                path: {"shape": list(arrays[path].shape), "dtype": str(arrays[path].dtype)} for path in sorted(arrays)
+            }
+            compression = "gzip" if self._options.compression else None
+            for path, array in arrays.items():
+                self._file.create_dataset(
+                    path,
+                    shape=(0, *array.shape),
+                    maxshape=(None, *array.shape),
+                    dtype=array.dtype,
+                    chunks=(1, *array.shape),
+                    compression=compression,
+                )
+        elif sorted(arrays) != list(self._datasets_desc):
+            gs.raise_exception(
+                f"[{type(self).__name__}] Every sample must hold the same keys, got {sorted(arrays)} after "
+                f"{list(self._datasets_desc)}."
+            )
+        for path, array in arrays.items():
+            dataset = self._file[path]
+            if dataset.shape[1:] != array.shape:
+                gs.raise_exception(
+                    f"[{type(self).__name__}] The array '{path}' changed shape from {dataset.shape[1:]} to "
+                    f"{array.shape}."
+                )
+            dataset.resize(self._n_samples + 1, axis=0)
+            dataset[self._n_samples] = array
+        self._n_samples += 1
+
+    def cleanup(self):
+        filename = self._get_filename()
+        metadata_filename = f"{os.path.splitext(filename)[0]}.yaml"
+        description = {
+            "genesis_version": gs.__version__,
+            "data_file": os.path.basename(filename),
+            "n_samples": self._n_samples,
+            "sample_dt": self._steps_per_sample * self._manager._step_dt,
+            "datasets": self._datasets_desc,
+            "metadata": self._options.metadata,
+        }
+        if self._file:
+            self._file.close()
+        if self._n_samples == 0:
+            os.remove(filename)
+            return
+        with open(metadata_filename, "w", encoding="utf-8") as metadata_file:
+            yaml.safe_dump(description, metadata_file, sort_keys=False)
+        (gs.logger or LOGGER).info(
+            f'[{type(self).__name__}] Saved {self._n_samples} samples to ~<"{filename}">~ and ~<"{metadata_filename}">~.'
+        )
 
     @property
     def run_in_thread(self) -> bool:

@@ -1,4 +1,4 @@
-# Modified by SpaceAI (2026): added the test of the particle stress getter 'test_cauchy_stress'.
+# Modified by SpaceAI (2026): added the test of the particle stress and deformation gradient getters.
 import numpy as np
 import pytest
 import torch
@@ -381,6 +381,7 @@ def test_cauchy_stress(show_viewer):
         particles_pos = tensor_to_array(entity.get_particles_pos())
         sigma = tensor_to_array(entity.get_cauchy_stress())
         von_mises = tensor_to_array(entity.get_von_mises_stress())
+        particles_F = tensor_to_array(entity.get_deformation_gradient())
         for i_b, vel_grad in enumerate(vel_grads):
             F = np.linalg.matrix_power(I + DT / N_SUBSTEPS * vel_grad, N_SUBSTEPS - 1)
             J = np.linalg.det(F)
@@ -394,6 +395,7 @@ def test_cauchy_stress(show_viewer):
             sigma_F = tau / J
             sigma_F_dev = sigma_F - np.trace(sigma_F) / 3.0 * I
             is_inner = (np.abs(particles_pos[i_b] - particles_pos[i_b].mean(axis=0)) < 0.02).all(axis=-1)
+            assert_allclose(particles_F[i_b, is_inner], np.broadcast_to(F, (is_inner.sum(), 3, 3)), atol=5e-3)
             atol = 5e-2 * np.abs(sigma_F).max()
             assert_allclose(sigma[i_b, is_inner], np.broadcast_to(sigma_F, (is_inner.sum(), 3, 3)), atol=atol)
             assert_allclose(von_mises[i_b, is_inner], np.sqrt(1.5 * (sigma_F_dev**2).sum()), atol=atol)

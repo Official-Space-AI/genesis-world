@@ -1,4 +1,4 @@
-# Modified by SpaceAI (2026): added the stress getters 'get_cauchy_stress' and 'get_von_mises_stress'.
+# Modified by SpaceAI (2026): added the getters 'get_cauchy_stress', 'get_von_mises_stress' and 'get_deformation_gradient'.
 import functools
 from typing import TYPE_CHECKING
 
@@ -170,6 +170,27 @@ class MPMEntity(ParticleEntity):
             The von Mises equivalent stress of each particle.
         """
         return gu.von_mises_stress(self.get_cauchy_stress(particles_idx_local, envs_idx))
+
+    @gs.assert_built
+    def get_deformation_gradient(self, particles_idx_local=None, envs_idx=None):
+        """
+        Get the deformation gradient F of some particles, its elastic part for a plastic material.
+
+        Parameters
+        ----------
+        particles_idx_local : None | int | array_like, shape (N,)
+            Index of the particles relative to this entity, the same in every environment. If None, all particles will
+            be considered. Defaults to None.
+        envs_idx : None | int | array_like, shape (M,), optional
+            The indices of the environments to get. If None, all environments will be considered. Defaults to None.
+
+        Returns
+        -------
+        Fs : torch.Tensor, shape ([M,] N, 3, 3)
+            The deformation gradient of each particle, the identity at rest.
+        """
+        particles_idx = self._get_global_idx(particles_idx_local, self._n_particles, self._particle_start, unsafe=True)
+        return self._solver.get_particles_F(particles_idx, envs_idx)
 
     @assert_muscle
     def set_muscle_group(self, muscle_group):

@@ -1,3 +1,4 @@
+# Modified by SpaceAI (2026): added the options of the sensor 'DeformableContact'.
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Annotated, Any, NamedTuple
 
@@ -403,6 +404,36 @@ class ContactForce(
         super().model_post_init(context)
         if np.any(np.array(self.max_force) <= np.array(self.min_force)):
             gs.raise_exception(f"min_force should be less than max_force, got: {self.min_force} and {self.max_force}")
+
+
+class DeformableContact(SimpleSensorOptions["DeformableContactSensor"]):
+    """
+    Sensor that returns the contact of each vertex of a FEM entity with the rigid geoms, averaged over the step.
+
+    The reading holds, for each vertex of the entity in the order of its vertices, the force the rigid geoms exert on
+    the vertex in N in the world frame, its part along the normals of the geoms, the pressure it makes on the area of
+    the surface around the vertex in Pa, and the slip ratio, the tangential force over the largest one the friction of
+    the geoms can bear, from 0 for a vertex sticking without any tangential load to 1 for a vertex sliding. The
+    interior vertices and the vertices out of contact read 0. Only the legacy coupler, the default one, records the
+    contacts.
+
+    Parameters
+    ----------
+    entity_idx : int
+        The global index of the FEM entity whose vertices are sensed. Must be >= 0.
+    """
+
+    def _validate(self, sim: "Simulator"):
+        from genesis.engine.couplers import LegacyCoupler
+        from genesis.engine.entities import FEMEntity
+
+        super()._validate(sim)
+        if not 0 <= self.entity_idx < len(sim.entities):
+            gs.raise_exception(f"{type(self).__name__} requires a valid entity_idx, got {self.entity_idx}.")
+        if not isinstance(sim.entities[self.entity_idx], FEMEntity):
+            gs.raise_exception(f"Entity at index {self.entity_idx} is not a FEMEntity.")
+        if not isinstance(sim.coupler, LegacyCoupler):
+            gs.raise_exception(f"{type(self).__name__} requires the legacy coupler, got {type(sim.coupler).__name__}.")
 
 
 class TemperatureProperties(NamedTuple):

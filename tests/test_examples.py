@@ -1,3 +1,4 @@
+# Modified by SpaceAI (2026): the example recording grasp data requires h5py.
 import os
 import subprocess
 import sys
@@ -22,6 +23,7 @@ EXAMPLE_DEPENDENCIES = {
     "ipc": ["uipc"],  # Requires pyuipc package (provides uipc module)
     "single_franka_batch_render.py": ["gs_madrona"],
     "demo.py": ["LuisaRenderPy"],
+    "grasp_data_franka.py": ["h5py"],
 }
 # Examples running on a CUDA GPU alone, which the CPU fallback of 'gs.gpu' cannot stand in for
 CUDA_SCRIPT_NAMES = {"single_franka_batch_render.py"}
