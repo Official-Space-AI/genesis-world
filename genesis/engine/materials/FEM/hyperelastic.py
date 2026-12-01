@@ -2,6 +2,7 @@
 from typing import Any, Literal
 
 import numpy as np
+from pydantic import model_validator
 
 import quadrants as qd
 
@@ -29,22 +30,38 @@ class _Hyperelastic(Elastic):
 
     E: PositiveFloat | None = None
 
+    @classmethod
+    def _get_mu0(cls, values: dict[str, Any]) -> float:
+        raise NotImplementedError
+
     @property
     def mu0(self) -> float:
         """The shear modulus of the model under small strains, in Pa."""
-        raise NotImplementedError
+        return self._get_mu0(self.model_dump())
 
-    def model_post_init(self, context: Any) -> None:
-        if not self.mu0 > 0.0:
-            gs.raise_exception(f"The small-strain shear modulus of {type(self).__name__} must be positive.")
-        E = 2.0 * self.mu0 * (1.0 + self.nu)
+    # The Young's modulus derives from the coefficients before validation, which leaves a material frozen once built
+    @model_validator(mode="before")
+    @classmethod
+    def _derive_young_modulus(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        if any(field.is_required() and name not in data for name, field in cls.model_fields.items()):
+            return data
+        values = {name: data.get(name, field.default) for name, field in cls.model_fields.items()}
+        # An input of the wrong type is reported by the validation of its field
+        try:
+            mu0 = cls._get_mu0(values)
+            E = 2.0 * mu0 * (1.0 + values["nu"])
+        except TypeError:
+            return data
+        if not mu0 > 0.0:
+            gs.raise_exception(f"The small-strain shear modulus of {cls.__name__} must be positive.")
         # A copy of the material carries the Young's modulus it derived, which a user cannot set to another value
-        if self.E is not None and not np.isclose(self.E, E, rtol=1e-12, atol=0.0):
+        if data.get("E") is not None and not np.isclose(data["E"], E, rtol=1e-12, atol=0.0):
             gs.raise_exception(
-                f"The Young's modulus of {type(self).__name__} derives from its coefficients ({E}). Got {self.E}."
+                f"The Young's modulus of {cls.__name__} derives from its coefficients ({E}). Got {data['E']}."
             )
-        self.E = E
-        super().model_post_init(context)
+        return {**data, "E": E}
 
 
 class Yeoh(_Hyperelastic):
@@ -83,9 +100,9 @@ class Yeoh(_Hyperelastic):
     c20: ValidFloat
     c30: ValidFloat
 
-    @property
-    def mu0(self) -> float:
-        return 2.0 * self.c10
+    @classmethod
+    def _get_mu0(cls, values: dict[str, Any]) -> float:
+        return 2.0 * values["c10"]
 
 
 class MooneyRivlin(_Hyperelastic):
@@ -122,9 +139,9 @@ class MooneyRivlin(_Hyperelastic):
     c10: PositiveFloat
     c01: NonNegativeFloat
 
-    @property
-    def mu0(self) -> float:
-        return 2.0 * (self.c10 + self.c01)
+    @classmethod
+    def _get_mu0(cls, values: dict[str, Any]) -> float:
+        return 2.0 * (values["c10"] + values["c01"])
 
 
 class Ogden(_Hyperelastic):
@@ -132,8 +149,8 @@ class Ogden(_Hyperelastic):
     The FEM material of the three-term Ogden hyperelastic model.
 
     The energy density is sum_p (mu_p / alpha_p) * (l1^alpha_p + l2^alpha_p + l3^alpha_p - 3) + 0.5 * k * (J - 1)^2,
-    with mu_p and alpha_p the coefficients and exponents of the terms, l1, l2, l3 the principal stretches scaled to a unit volume ratio and k the bulk modulus (see 'mu0'). The
-    small-strain shear modulus is 0.5 * sum_p mu_p * alpha_p.
+    with mu_p and alpha_p the coefficients and exponents of the terms, l1, l2, l3 the principal stretches scaled to a
+    unit volume ratio and k the bulk modulus (see 'mu0'). The small-strain shear modulus is 0.5 * sum_p mu_p * alpha_p.
 
     Parameters
     ----------
@@ -161,9 +178,9 @@ class Ogden(_Hyperelastic):
     mus: Vec3FType
     alphas: Vec3FType
 
-    @property
-    def mu0(self) -> float:
-        return 0.5 * sum(mu_p * alpha_p for mu_p, alpha_p in zip(self.mus, self.alphas))
+    @classmethod
+    def _get_mu0(cls, values: dict[str, Any]) -> float:
+        return 0.5 * sum(mu_p * alpha_p for mu_p, alpha_p in zip(values["mus"], values["alphas"]))
 
     def model_post_init(self, context: Any) -> None:
         if any(abs(alpha_p) < gs.EPS for alpha_p in self.alphas):
