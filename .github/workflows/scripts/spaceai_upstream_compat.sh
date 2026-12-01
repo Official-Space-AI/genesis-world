@@ -63,8 +63,43 @@ fi
 WORKTREE="$WORK/compat/worktree_${TARGET}"
 git -C "$REPO" worktree remove --force "$WORKTREE" 2> /dev/null || true
 git -C "$REPO" worktree add --quiet --detach "$WORKTREE" "$TARGET_COMMIT"
+# A conflict between the notice of a modified file (the first line, see Apache-2.0 section 4) and an upstream change
+# next to it resolves to the notice of the replayed commit followed by the upstream code. Any other conflict stops.
+resolve_notices() {
+    local path
+    for path in $(git -C "$WORKTREE" diff --name-only --diff-filter=U); do
+        python3 - "$WORKTREE/$path" << 'EOF' || return 1
+import re
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+
+
+def resolve(match):
+    ours, theirs = match.group(1).splitlines(True), match.group(2).splitlines(True)
+    notices = [line for line in theirs if line.startswith("# Modified by SpaceAI")]
+    if len(notices) != 1 or len(theirs) != 1:
+        raise SystemExit(1)
+    return notices[0] + "".join(line for line in ours if not line.startswith("# Modified by SpaceAI"))
+
+
+text = re.sub(r"<<<<<<< [^\n]*\n(.*?)=======\n(.*?)>>>>>>> [^\n]*\n", resolve, text, flags=re.S)
+open(path, "w").write(text)
+EOF
+        git -C "$WORKTREE" add "$path"
+    done
+    GIT_EDITOR=true git -C "$WORKTREE" cherry-pick --continue > /dev/null
+}
+
+N_NOTICES=0
 for commit in "${COMMITS[@]}"; do
-    if ! git -C "$WORKTREE" cherry-pick --allow-empty "$commit" > /dev/null 2>&1; then
+    if git -C "$WORKTREE" cherry-pick --allow-empty "$commit" > /dev/null 2>&1; then
+        continue
+    fi
+    if resolve_notices; then
+        N_NOTICES=$((N_NOTICES + 1))
+    else
         {
             echo "- result: conflict when replaying $(git -C "$REPO" log -1 --format='%h %s' "$commit")"
             echo "- conflicting files:"
@@ -76,7 +111,7 @@ for commit in "${COMMITS[@]}"; do
     fi
 done
 REPLAYED="$(git -C "$WORKTREE" rev-parse --short=8 HEAD)"
-echo "- replayed every commit: $REPLAYED" >> "$REPORT"
+echo "- replayed every commit: $REPLAYED, $N_NOTICES of them after resolving notice conflicts" >> "$REPORT"
 
 STATUS=0
 OUT="$WORK/compat/${TARGET}_${REPLAYED}_tests"
