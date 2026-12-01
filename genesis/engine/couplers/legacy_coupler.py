@@ -1,4 +1,4 @@
-# Modified by SpaceAI (2026): the contact of the FEM surface vertices with the rigid geoms is recorded per vertex.
+# Modified by SpaceAI (2026): recorded the FEM-rigid contacts per vertex, and made their reaction conserve momentum.
 import math
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, NamedTuple
@@ -1530,27 +1530,22 @@ def kernel_fem_surface_force(
                     )
                     if influence > legacy_coupler_info.influence_min[None]:
                         vel_rigid = func_vel_at_point(geoms_info.link_idx[i_g], i_b, pos, links_state)
-                        delta_mv = qd.Vector.zero(gs.qd_float, 3)
                         vel_fem_sv_prev = vel_fem_sv
                         friction_bound = gs.qd_float(0.0)
                         is_colliding_any = False
                         for i_s_ in range(n_tris):
-                            mass = (
-                                fem_info.surface_vertices_tri_mass_scaled[i_tri_start + i_s_] / fem_info.vol_scale[None]
-                            )
                             vel_new, is_colliding = func_point_vel_after_collision_with_rigid_geom(
                                 i_g, vel_fem_sv, vel_rigid, normal_rigid, influence, geoms_info, rigid_info
                             )
                             if is_colliding:
-                                # assume element mass uniformly distributed to vertices
-                                delta_mv = delta_mv + (mass / 3.0) * (vel_new - vel_fem_sv)
                                 # The friction takes at most its coefficient times the normal velocity the vertex brings
                                 rvel_normal = (vel_fem_sv - vel_rigid).dot(normal_rigid)
                                 friction_bound += geoms_info.coup_friction[i_g] * influence * qd.abs(rvel_normal)
                                 is_colliding_any = True
                             vel_fem_sv = vel_new
                         if is_colliding_any:
-                            # The contacts record the momentum the vertex gains with the mass the solver gives it
+                            # The momentum the vertex gains, with the mass the solver integrates it with, is the one the
+                            # contacts record and the opposite of the one the rigid link takes, which conserves momentum
                             mass_v = fem_info.vertices.mass[i_v]
                             contact_mv = mass_v * (vel_fem_sv - vel_fem_sv_prev)
                             normal_mv = contact_mv.dot(normal_rigid)
@@ -1570,7 +1565,7 @@ def kernel_fem_surface_force(
                                 geoms_info.link_idx[i_g],
                                 i_b,
                                 pos,
-                                force=-delta_mv / rigid_info.substep_dt[None],
+                                force=-contact_mv / rigid_info.substep_dt[None],
                                 torque=qd.Vector.zero(gs.qd_float, 3),
                                 links_state=links_state,
                                 is_exact=False,

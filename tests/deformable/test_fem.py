@@ -467,6 +467,57 @@ def test_implicit_newton_dx_threshold(requires_grad, n_linesearch_iterations, sh
 
 
 @pytest.mark.required
+def test_legacy_coupler_rigid_fem_reaction(show_viewer):
+    BOX_SIZE = 0.1
+    RHO = 1000.0
+    GRAVITY = 9.81
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-2,
+            substeps=10,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        fem_options=gs.options.FEMOptions(
+            damping=20.0,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.6, -0.6, 0.4),
+            camera_lookat=(0.0, 0.0, 0.1),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Plane(),
+    )
+    table = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.3, 0.3, 0.05),
+            pos=(0.0, 0.0, 0.025),
+        ),
+    )
+    cube = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(0.0, 0.0, 0.05 + 0.5 * BOX_SIZE + 0.01),
+        ),
+        material=gs.materials.FEM.Elastic(
+            E=1e5,
+            nu=0.3,
+            rho=RHO,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    # The cube resting on the rigid table pushes it down by its weight, so that the ground carries both weights
+    for _ in range(60):
+        scene.step()
+    weights = (table.get_mass() + RHO * BOX_SIZE**3) * GRAVITY
+    ground_force = table.get_links_net_contact_force()[..., 0, :]
+    assert_allclose(ground_force[..., 2], weights, tol=1e-3)
+
+
+@pytest.mark.required
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
 def test_legacy_coupler_rigid_velocity_correction(show_viewer):
     DT = 0.01
