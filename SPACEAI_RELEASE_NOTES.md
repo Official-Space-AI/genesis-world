@@ -152,17 +152,21 @@ stress of the closed form to a relative 1.2e-13.
 * The explicit solver needs a substep short enough for the stiffness and the element size, as for the other models.
   A nearly incompressible material (nu close to 0.5) has a large bulk modulus and needs a much shorter substep.
 * The gradients of the new models through a differentiable rollout are not validated in this release.
-* `DeformableContact` reads the contacts of FEM entities with rigid geoms under the legacy coupler. The contacts with
-  MPM, SPH and PBD, and the SAP and IPC couplers, are left for a later release. The coupler pushes the surface vertices
-  alone, so a rigid geom narrower than the spacing of the surface vertices passes between them: the mesh of a grasped
-  object is refined (`nobisect=False` and `maxvolume`), as in the example.
+* `DeformableContact` reads the contacts of FEM entities with rigid geoms under the legacy and the SAP couplers. The
+  contacts with MPM, SPH and PBD, and the IPC coupler, are left for a later release. The legacy coupler pushes the
+  surface vertices alone, so a rigid geom narrower than the spacing of the surface vertices passes between them: the
+  mesh of a grasped object is refined (`nobisect=False` and `maxvolume`), as in the example.
 * The legacy coupler acts on the velocities of the surface vertices alone, so that a contact holds as stiff as the mass
   of a vertex over the square of the substep, and a vertex that enters a rigid geom stays in it. The sum of the contact
   forces on an entity balances the loads, and the friction follows the Coulomb law, but the local quantities depend on
   the substep. A rigid sphere resting on a FEM block under its own weight sinks 4 to 5 times deeper than the Hertz
   solution with substeps of 1e-3 s, 14% to 40% deeper with 1e-4 s, and 2% to 12% deeper with 1e-5 s, where the contact
-  radius and the peak pressure still differ from it by 10% to 80%. The pressure that `DeformableContact` reports is
-  therefore a measure of where an entity is touched more than of how hard.
+  radius and the peak pressure still differ from it by 10% to 80%. The pressure that `DeformableContact` reports
+  under the legacy coupler is therefore a measure of where an entity is touched more than of how hard.
+* The SAP coupler solves the contacts through a pressure field over a layer of the FEM entity. With substeps of 1e-3 s,
+  the same sphere sinks 0.2 to 0.3 mm deeper than the Hertz solution, the pressure in the inner half of the contact
+  follows it to 5% to 27%, and the contact spreads 50% wider than the Hertz radius, with 10% to 20% of the force outside
+  it. The SAP coupler runs the implicit FEM solver, with the `linear` and `linear_corotated` models alone.
 * A refined mesh has small elements, which need a short substep under the explicit solver. The grasp example uses the
   implicit solver and the `linear_corotated` model for this reason.
 
@@ -227,6 +231,7 @@ Under section 4(b) of the Apache License 2.0, each file this fork changes carrie
 * `genesis/engine/entities/mpm_entity.py`
 * `genesis/utils/geom.py`
 * `genesis/engine/couplers/legacy_coupler.py`
+* `genesis/engine/couplers/sap_coupler.py`
 * `genesis/engine/sensors/deformable_contact.py` (new)
 * `genesis/engine/sensors/__init__.py`
 * `genesis/options/sensors/options.py`
@@ -243,6 +248,8 @@ Under section 4(b) of the Apache License 2.0, each file this fork changes carrie
 * `tests/core/test_recorders.py`
 * `tests/test_examples.py`
 * `SPACEAI_RELEASE_NOTES.md` (new)
+* `spaceai_docs/` (new): the documentation of the fork, in English and Korean
+* `.github/workflows/spaceai_*.yml` and `.github/workflows/scripts/spaceai_*` (new): the checks of the fork
 
 ### Tests
 
@@ -251,7 +258,8 @@ New tests:
 * `test_hyperelastic_material_parameters`: derived mu0, k, E and Lame parameters, and refusal of invalid parameters.
 * `test_cauchy_stress` (FEM): zero stress at rest, the reference values of the three new models, the closed forms of
   the other models, the von Mises stress, the deformation gradient, agreement with linear elasticity under small
-  strains, and rotation invariance. It runs with and without parallel environments, and under the implicit solver for the models it supports.
+  strains, and rotation invariance. It runs with and without parallel environments, and under the implicit solver for
+  the models it supports.
 * `test_cauchy_stress` (MPM): the active stress of a muscle at rest, and the stress of the particles inside a cube given
   a uniform velocity gradient, an expansion by 15% in volume and a shear with a rotation, against the closed form of
   each material at the deformation gradient the gradient yields, and that deformation gradient.
@@ -259,14 +267,19 @@ New tests:
   deformation and at one with two equal stretches.
 * `test_explicit_models_rest_on_ground`: a cube of each FEM model falls on the ground and comes to rest. The
   test checks no penetration, rest, and the static balance of the mean vertical stress, -rho * g * z_c.
-* `test_deformable_vertices_force` (`tests/sensors/test_contact.py`): a FEM cube resting on the ground, whose normal
-  forces carry its weight and whose pressure is its weight over its base, then sliding, where the vertices in contact
-  take the Coulomb friction against the motion with a slip ratio of 1. It runs with and without parallel environments.
+* `test_deformable_vertices_force` (`tests/sensors/test_contact.py`), under the legacy and the SAP couplers: a FEM cube
+  resting on the ground, whose surface vertices of the base alone read a force, whose normal forces carry its weight
+  and whose pressure is its weight over its base, then, under the SAP coupler, a rigid plate resting on it, whose
+  weight its top vertices carry, then sliding, where the vertices in contact take the Coulomb friction against the
+  motion with a slip ratio of 1. It runs with and without parallel environments.
+* `test_legacy_coupler_rigid_fem_reaction` (`tests/deformable/test_fem.py`): a FEM cube resting on a rigid table loads
+  it with its full weight.
 * `test_grasp_data_writer` (`tests/core/test_recorders.py`): camera images, positions and an IMU reading recorded
   together, the time of each sample, the last sample against the state the run ends at, and the YAML description.
 
 The tests pass on the CPU backend and on the CUDA backend (NVIDIA RTX PRO 6000 Blackwell), together with the existing
-tests of the sensors, FEM, MPM, coupling and gradient suites: 159 tests on each backend, 5 of them skipped for the ray
-tracer, which is not installed. The two examples run as tests too. Each bound is set at 1.5 to 5 times the worst value
+tests of the sensors, FEM, MPM, coupling, gradient and recorder suites: 248 tests on each backend, 5 of them skipped for
+the ray tracer, which is not installed. They pass on the CUDA backend in debug mode too. The two examples run as tests
+too. Each bound is set at 1.5 to 5 times the worst value
 measured over both backends. The two backends agree to rounding: a cube resting on the ground gives the same mean
 vertical stress in double precision to a relative 1e-10.
