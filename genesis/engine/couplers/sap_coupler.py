@@ -1,3 +1,4 @@
+# Modified by SpaceAI (2026): recorded the contacts of the FEM vertices with the rigid geoms and the floor per vertex.
 import functools
 import math
 import textwrap
@@ -6,6 +7,7 @@ from enum import auto
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
+import torch
 
 import igl
 
@@ -89,8 +91,11 @@ from genesis.utils.misc import (
     BuildableMixin,
     get_gpu_block_shared_memory_bytes,
     qd_to_numpy,
+    qd_to_torch,
     tensor_to_array,
 )
+
+from .legacy_coupler import FEMVertsContact
 
 if TYPE_CHECKING:
     from genesis.engine.simulator import Simulator
@@ -386,6 +391,21 @@ class SAPRigidDofs(Data, kind=DataKind.SCRATCH, shape=(DOFS, ENVS)):
     dp: qd.Tensor = field(float)
 
 
+class SAPFEMContact(Data, kind=DataKind.SCRATCH, shape=(VERTICES, ENVS)):
+    """
+    The momentum the rigid geoms and the floor give each FEM vertex over the current step (see
+    'SAPCoupler.get_fem_verts_contact').
+
+    `impulse` is in the world frame, `normal_impulse` along the normals of the contacts and `tangent_impulse` across
+    them. `friction_bound` is the largest tangential momentum the friction of the contacts takes from the vertex.
+    """
+
+    impulse: qd.Tensor = field((float, 3))
+    normal_impulse: qd.Tensor = field(float)
+    tangent_impulse: qd.Tensor = field((float, 3))
+    friction_bound: qd.Tensor = field(float)
+
+
 class SAPEnvs(Data, kind=DataKind.SCRATCH, shape=(ENVS,)):
     """The convergence state of the SAP solve of each environment, with the scalars of its solves."""
 
@@ -532,6 +552,7 @@ class SAPState(Data, kind=DataKind.SCRATCH):
     # func_link_point_delassus)
     chains_dof: qd.Tensor = field(int, shape=(CHAIN_SLOTS,), labels=CHAIN_SCRATCH)
     chains_w: qd.Tensor = field(float, shape=(3 * CHAIN_SLOTS,), labels=CHAIN_SCRATCH)
+    fem_contact: SAPFEMContact = field(labels=FEM)
 
 
 class SAPLaggedFriction(Data, kind=DataKind.STATE):
@@ -562,6 +583,8 @@ class SAPInfo(Data, kind=DataKind.CONSTANT):
     entities_chunk_start: qd.Tensor = field(int, shape=(FEM_ENTITIES + 1,), labels=FEM)
     # Entity of each FEM vertex, and rank of each element corner in the corners of the vertices
     fem_vertices_entity_idx: qd.Tensor = field(int, shape=(VERTICES,), labels=FEM)
+    # Whether each FEM vertex lies on the surface of its entity
+    fem_vertices_is_surface: qd.Tensor = field(int, shape=(VERTICES,), labels=FEM)
     fem_corners_rank: qd.Tensor = field(int, shape=(4 * ELEMENTS,), labels=FEM)
     # End of the subtree of each link in depth-first order, and the link and tree root of each dof
     links_subtree_end: qd.Tensor = field(int, shape=(LINKS,), labels=LINK_CONSTRAINTS)
@@ -927,6 +950,11 @@ class SAPHandlers(NamedTuple):
     def contacts(self) -> tuple["BaseContactHandler", ...]:
         """The contact handlers that are present, in order."""
         return tuple([handler for handler in self if isinstance(handler, BaseContactHandler)])
+
+    @property
+    def fem_rigid_contacts(self) -> tuple["FEMFloorContactHandler | RigidFEMContactHandler", ...]:
+        """The present handlers of the contacts of the FEM vertices with the floor and the rigid geoms, in order."""
+        return tuple([handler for handler in (self.fem_floor, self.rigid_fem) if handler is not None])
 
     @property
     def constraints(self) -> tuple["BaseContactHandler | LinkEqualityHandler | JointEqualityHandler", ...]:
@@ -1707,6 +1735,9 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             sap_info.fem_vertices_entity_idx.from_numpy(
                 np.repeat(np.arange(len(entities_n_vertices), dtype=gs.np_int), entities_n_vertices)
             )
+            is_surface = np.zeros(self.fem_solver.n_vertices, dtype=gs.np_int)
+            is_surface[qd_to_numpy(self.fem_solver.fem_info.surface_vertices)] = 1
+            sap_info.fem_vertices_is_surface.from_numpy(is_surface)
             sap_info.fem_corners_rank.from_numpy(
                 np.argsort(qd_to_numpy(self.fem_solver.fem_info.vertices_corners_idx), kind="stable").astype(
                     gs.np_int, copy=False
@@ -1961,6 +1992,51 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             *self.handlers,
             self.sap_data.errno,
         )
+        if self.handlers.fem_rigid_contacts:
+            kernel_accumulate_fem_contact(
+                self.sap_state,
+                fem_info,
+                self.sap_info,
+                *self.handlers,
+                is_step_start=self.sim.cur_substep_global % self.sim.substeps == 0,
+            )
+
+    def get_fem_verts_contact(self) -> FEMVertsContact:
+        """
+        Get the contact of every vertex of the FEM solver with the rigid geoms and the floor, averaged over the latest
+        step.
+
+        The forces are those the rigid geoms and the floor exert on the vertices, in N in the world frame. A contact at
+        a point inside a surface element acts on the surface vertices of the element, in proportion to their weights in
+        the point. A vertex out of contact, an interior vertex included, reads 0 everywhere.
+
+        Returns
+        -------
+        contact : FEMVertsContact
+            The force on each vertex, shape ([M,] V, 3), its part along the normals of the contacts, shape ([M,] V), and
+            the slip ratio of the vertex, shape ([M,] V), the tangential force over the largest one the friction of the
+            contacts bears, from 0 for a vertex sticking without tangential load to 1 for a vertex sliding. A
+            frictionless contact slides under any tangential load, so it reads 1.
+        """
+        n_envs, n_verts = self.n_envs_, self.fem_solver.n_vertices
+        if not self.handlers.fem_rigid_contacts:
+            force = torch.zeros((n_envs, n_verts, 3), dtype=gs.tc_float, device=gs.device)
+            normal_force = slip_ratio = torch.zeros((n_envs, n_verts), dtype=gs.tc_float, device=gs.device)
+        else:
+            dt = self.sim.dt
+            contact = self.sap_state.fem_contact
+            force = qd_to_torch(contact.impulse, transpose=True) / dt
+            normal_force = qd_to_torch(contact.normal_impulse, transpose=True) / dt
+            tangent_force = torch.linalg.norm(qd_to_torch(contact.tangent_impulse, transpose=True), dim=-1) / dt
+            friction_bound = qd_to_torch(contact.friction_bound, transpose=True) / dt
+            slip_ratio = torch.where(
+                friction_bound > gs.EPS,
+                (tangent_force / friction_bound.clamp(min=gs.EPS)).clamp(max=1.0),
+                torch.where(normal_force > gs.EPS, 1.0, 0.0),
+            )
+        if self.sim.n_envs == 0:
+            force, normal_force, slip_ratio = force[0], normal_force[0], slip_ratio[0]
+        return FEMVertsContact(force, normal_force, slip_ratio)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- Properties -------------------------------------
@@ -2756,6 +2832,68 @@ def kernel_update_vel(
                     i_c = i_q - sap_info.handlers_slot_start[i_h]
                     lagged_friction.key[i_k, i_b] = key
                     lagged_friction.normal_impulse[i_k, i_b] = handler.normal_impulse(i_c)
+
+
+@qd.kernel(fastcache=True)
+def kernel_accumulate_fem_contact(
+    sap_state: SAPState,
+    fem_info: FEMInfo,
+    sap_info: SAPInfo,
+    fem_floor_handler: qd.template(),
+    fem_self_handler: qd.template(),
+    rigid_floor_handler: qd.template(),
+    rigid_rigid_handler: qd.template(),
+    rigid_fem_handler: qd.template(),
+    link_equality_handler: qd.template(),
+    joint_equality_handler: qd.template(),
+    is_step_start: bool,
+):
+    """
+    Add the impulses of the contact pairs of the substep with the floor and the rigid geoms to the momentum each FEM
+    vertex receives over the step (see SAPFEMContact), clearing it at the first substep of the step.
+    """
+    for i_v, i_b in qd.ndrange(*sap_state.fem_contact.normal_impulse.shape):
+        if is_step_start:
+            sap_state.fem_contact.impulse[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
+            sap_state.fem_contact.normal_impulse[i_v, i_b] = 0.0
+            sap_state.fem_contact.tangent_impulse[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
+            sap_state.fem_contact.friction_bound[i_v, i_b] = 0.0
+    # A pair inside a surface element shares its impulse among the surface corners of the element in proportion to
+    # their weights, so that the whole momentum of the pair reaches the surface vertices
+    handlers = qd.static(
+        SAPHandlers(
+            fem_floor_handler,
+            fem_self_handler,
+            rigid_floor_handler,
+            rigid_rigid_handler,
+            rigid_fem_handler,
+            link_equality_handler,
+            joint_equality_handler,
+        )
+    )
+    for handler in qd.static(handlers.fem_rigid_contacts):
+        for i_c in range(handler.n_constraints()):
+            i_b = handler.constraint_env(i_c)
+            frame = handler.contact_frame(i_c)
+            gamma = handler.contact_pairs.contact_info.gamma[i_c]
+            impulse = frame @ gamma
+            normal = qd.Vector([frame[0, 2], frame[1, 2], frame[2, 2]])
+            tangent_impulse = impulse - gamma[2] * normal
+            friction_bound = handler.contact_pairs.contact_info.mu[i_c] * gamma[2]
+            w_surface = gs.qd_float(0.0)
+            for i_corner in qd.static(range(handler.n_fem_corners)):
+                i_v = handler.fem_corner_vertex(i_c, i_corner, fem_info)
+                if sap_info.fem_vertices_is_surface[i_v] != 0:
+                    w_surface = w_surface + handler.fem_corner_weight(i_c, i_corner)
+            if w_surface > 0.0:
+                for i_corner in qd.static(range(handler.n_fem_corners)):
+                    i_v = handler.fem_corner_vertex(i_c, i_corner, fem_info)
+                    if sap_info.fem_vertices_is_surface[i_v] != 0:
+                        share = handler.fem_corner_weight(i_c, i_corner) / w_surface
+                        qd.atomic_add(sap_state.fem_contact.impulse[i_v, i_b], share * impulse)
+                        qd.atomic_add(sap_state.fem_contact.normal_impulse[i_v, i_b], share * gamma[2])
+                        qd.atomic_add(sap_state.fem_contact.tangent_impulse[i_v, i_b], share * tangent_impulse)
+                        qd.atomic_add(sap_state.fem_contact.friction_bound[i_v, i_b], share * friction_bound)
 
 
 @qd.kernel(fastcache=True)

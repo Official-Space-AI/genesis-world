@@ -414,8 +414,13 @@ class DeformableContact(SimpleSensorOptions["DeformableContactSensor"]):
     the vertex in N in the world frame, its part along the normals of the geoms, the pressure it makes on the area of
     the surface around the vertex in Pa, and the slip ratio, the tangential force over the largest one the friction of
     the geoms can bear, from 0 for a vertex sticking without any tangential load to 1 for a vertex sliding. The
-    interior vertices and the vertices out of contact read 0. Only the legacy coupler, the default one, records the
-    contacts.
+    interior vertices and the vertices out of contact read 0.
+
+    The legacy coupler, the default one, and the SAP coupler record the contacts. The legacy coupler gets the total
+    force right, but its contacts stop the vertices at the surface of the geoms within a substep, so that the pressure
+    around each vertex depends on the substep and on the mesh. The SAP coupler resolves the contacts with the elasticity
+    of the entity, which gives the distribution of the pressure, at the cost of the implicit FEM solver and its linear
+    materials. With the SAP coupler, the ground plane counts as a rigid geom.
 
     Parameters
     ----------
@@ -425,6 +430,7 @@ class DeformableContact(SimpleSensorOptions["DeformableContactSensor"]):
 
     def _validate(self, sim: "Simulator"):
         from genesis.engine.couplers import LegacyCoupler
+        from genesis.engine.couplers.sap_coupler import SAPCoupler
         from genesis.engine.entities import FEMEntity
 
         super()._validate(sim)
@@ -432,8 +438,10 @@ class DeformableContact(SimpleSensorOptions["DeformableContactSensor"]):
             gs.raise_exception(f"{type(self).__name__} requires a valid entity_idx, got {self.entity_idx}.")
         if not isinstance(sim.entities[self.entity_idx], FEMEntity):
             gs.raise_exception(f"Entity at index {self.entity_idx} is not a FEMEntity.")
-        if not isinstance(sim.coupler, LegacyCoupler):
-            gs.raise_exception(f"{type(self).__name__} requires the legacy coupler, got {type(sim.coupler).__name__}.")
+        if not isinstance(sim.coupler, (LegacyCoupler, SAPCoupler)):
+            gs.raise_exception(
+                f"{type(self).__name__} requires the legacy or the SAP coupler, got {type(sim.coupler).__name__}."
+            )
 
 
 class TemperatureProperties(NamedTuple):

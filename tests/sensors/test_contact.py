@@ -1,5 +1,6 @@
 # Modified by SpaceAI (2026): added the test of the sensor 'DeformableContact'.
 import numpy as np
+import torch
 import pytest
 
 import genesis as gs
@@ -253,13 +254,17 @@ def test_filter_link_idx(show_viewer, tol):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("coupler", ["legacy", "sap"])
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_deformable_vertices_force(n_envs, show_viewer):
+def test_deformable_vertices_force(coupler, n_envs, show_viewer):
     BOX_SIZE = 0.1
     RHO = 1000.0
+    PLATE_SIZE = (0.12, 0.12, 0.02)
+    PLATE_RHO = 2000.0
     GRAVITY = 9.81
     VEL_X = 1.0
 
+    is_sap = coupler == "sap"
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=1e-2,
@@ -267,8 +272,10 @@ def test_deformable_vertices_force(n_envs, show_viewer):
             gravity=(0.0, 0.0, -GRAVITY),
         ),
         fem_options=gs.options.FEMOptions(
+            use_implicit_solver=is_sap,
             damping=20.0,
         ),
+        coupler_options=gs.options.SAPCouplerOptions() if is_sap else None,
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.4, -0.4, 0.3),
             camera_lookat=(0.0, 0.0, 0.05),
@@ -289,6 +296,17 @@ def test_deformable_vertices_force(n_envs, show_viewer):
             rho=RHO,
         ),
     )
+    # A frictionless plate wider than the box, waiting beside it
+    plate = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=PLATE_SIZE,
+            pos=(0.3, 0.0, 0.5 * PLATE_SIZE[2]),
+        ),
+        material=gs.materials.Rigid(
+            rho=PLATE_RHO,
+            coup_friction=0.0,
+        ),
+    )
     sensor = scene.add_sensor(
         gs.sensors.DeformableContact(
             entity_idx=box.idx,
@@ -296,26 +314,53 @@ def test_deformable_vertices_force(n_envs, show_viewer):
     )
     scene.build(n_envs=n_envs)
 
+    # The legacy coupler stops the vertices at the surface within each substep, while the SAP coupler solves the
+    # contacts with the elasticity of the box, to its solver tolerance, its friction holding the base from spreading
+    # under the weight and its friction law regularized near sticking
+    tol_force = 1e-4 if is_sap else 5e-3
+    atol_force_sum = 5e-4 if is_sap else 1e-4
+    tol_pressure = 2e-2 if is_sap else 5e-2
+    slip_ratio_rest_max = 0.5 if is_sap else 0.2
+    atol_friction = 5e-3 if is_sap else 5e-6
+    tol_slip_ratio = 2e-2 if is_sap else 2e-5
+    is_surface = torch.zeros(box.n_vertices, dtype=torch.bool, device=gs.device)
+    is_surface[np.unique(box.surface_triangles)] = True
+
     # At rest on the ground, the normal forces on the bottom vertices carry the weight of the box, the pressure being its
-    # weight over its base, and the friction holds the vertices well below sliding
+    # weight over its base, and the friction holds the vertices below sliding
     weight = RHO * BOX_SIZE**3 * GRAVITY
     for _ in range(60):
         scene.step()
     force, normal_force, pressure, slip_ratio = sensor.read()
+    is_base = box.get_verts_pos()[..., 2] < 0.5 * BOX_SIZE
     is_in_contact = normal_force > 0.0
-    assert_equal(is_in_contact, box.get_verts_pos()[..., 2] < 0.5 * BOX_SIZE)
-    assert_allclose(normal_force.sum(dim=-1), weight, tol=5e-3)
-    assert_allclose(force.sum(dim=-2)[..., :2], 0.0, atol=1e-4 * weight)
+    assert_equal(is_in_contact, is_base & is_surface)
+    assert_allclose(normal_force.sum(dim=-1), weight, tol=tol_force)
+    assert_allclose(force.sum(dim=-2)[..., :2], 0.0, atol=atol_force_sum * weight)
     assert_equal(force[~is_in_contact], 0.0)
     pressure_mean = (pressure * is_in_contact).sum(dim=-1) / is_in_contact.sum(dim=-1)
-    assert_allclose(pressure_mean, weight / BOX_SIZE**2, tol=5e-2)
-    assert (slip_ratio < 0.2).all()
+    assert_allclose(pressure_mean, weight / BOX_SIZE**2, tol=tol_pressure)
+    assert (slip_ratio < slip_ratio_rest_max).all()
 
-    # Sliding, the vertices in contact take the Coulomb friction, against the motion
+    # Under the SAP coupler, the contacts with the ground and with the other rigid geoms are two kinds, so a rigid plate
+    # resting on the box loads its top vertices with its weight, and the base with both weights, to the solver
+    # tolerance. Under the legacy coupler, the ground is a rigid geom like the plate.
+    if is_sap:
+        plate_weight = PLATE_RHO * np.prod(PLATE_SIZE) * GRAVITY
+        plate.set_pos((0.0, 0.0, BOX_SIZE + 0.5 * PLATE_SIZE[2]))
+        for _ in range(60):
+            scene.step()
+        _, normal_force, _, _ = sensor.read()
+        is_base = box.get_verts_pos()[..., 2] < 0.5 * BOX_SIZE
+        assert_allclose((normal_force * ~is_base).sum(dim=-1), plate_weight, tol=5e-3)
+        assert_allclose((normal_force * is_base).sum(dim=-1), weight + plate_weight, tol=5e-3)
+
+    # Sliding, the vertices of the base take the Coulomb friction, against the motion. The friction coefficient of a
+    # contact with the ground is that of the ground under the legacy coupler, and that of the box under the SAP coupler.
     box.set_velocity((VEL_X, 0.0, 0.0))
     scene.step()
     force, normal_force, _, slip_ratio = sensor.read()
-    is_in_contact = normal_force > 0.0
-    friction_coef = ground.material.coup_friction
-    assert_allclose(force[..., 0], -friction_coef * normal_force, atol=5e-6)
-    assert_allclose(slip_ratio[is_in_contact], 1.0, tol=2e-5)
+    is_in_base = (normal_force > 0.0) & (box.get_verts_pos()[..., 2] < 0.5 * BOX_SIZE)
+    friction_coef = box.material.friction_mu if is_sap else ground.material.coup_friction
+    assert_allclose(force[..., 0] * is_in_base, -friction_coef * normal_force * is_in_base, atol=atol_friction)
+    assert_allclose(slip_ratio[is_in_base], 1.0, tol=tol_slip_ratio)

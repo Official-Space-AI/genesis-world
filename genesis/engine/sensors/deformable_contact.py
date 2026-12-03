@@ -14,6 +14,7 @@ from .base_sensor import SimpleSensor, SimpleSensorMetadata
 
 if TYPE_CHECKING:
     from genesis.engine.couplers import LegacyCoupler
+    from genesis.engine.couplers.sap_coupler import SAPCoupler
     from genesis.engine.solvers import FEMSolver
 
     from .sensor_manager import SensorManager
@@ -28,7 +29,7 @@ class DeformableContactSensorMetadata(SimpleSensorMetadata):
     three components of the force, the normal force, the pressure and the slip ratio.
     """
 
-    coupler: "LegacyCoupler | None" = None
+    coupler: "LegacyCoupler | SAPCoupler | None" = None
     fem_solver: "FEMSolver | None" = None
     # For each element of the cache, the index of the quantity it holds among those of every vertex
     cache_idx: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)

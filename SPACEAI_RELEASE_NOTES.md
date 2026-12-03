@@ -9,7 +9,7 @@ truth:
 * getters of the Cauchy stress, of the von Mises stress and of the deformation gradient of the FEM elements and of the
   MPM particles;
 * `DeformableContact`, a sensor of the contact force, pressure and slip ratio of each vertex of a FEM entity touched by
-  rigid geoms;
+  rigid geoms, under the legacy and the SAP couplers;
 * `GraspDataFile`, a recorder writing camera images and physical quantities on one timeline into an HDF5 file with a
   YAML description;
 * examples of the three models and of the recording of a grasp.
@@ -64,6 +64,11 @@ unchanged.
     tangential load) to 1 (sliding).
   The legacy coupler, the default one, records the momentum it gives each surface vertex, with the mass of the vertex,
   and `LegacyCoupler.get_fem_verts_contact` returns the force, the normal force and the slip ratio of every vertex.
+  The SAP coupler records the impulse of each of its contacts with the floor and the rigid geoms on the surface
+  vertices of the element the contact lies in, in proportion to their weights in the contact point, and
+  `SAPCoupler.get_fem_verts_contact` returns the same quantities. Under the SAP coupler, the ground counts as a rigid
+  geom for the sensor, and the friction coefficient of a contact with the ground is the `friction_mu` of the FEM
+  material.
 * The legacy coupler applies to the rigid links the opposite of the momentum the FEM surface vertices gain from them, so
   that the contacts conserve momentum. In upstream v1.5.0, the links take a momentum computed from shares of the
   triangle masses instead: a FEM cube resting on a rigid table loads it with about two thirds of its weight.
