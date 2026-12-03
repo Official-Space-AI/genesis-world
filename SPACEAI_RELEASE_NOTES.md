@@ -163,6 +163,10 @@ stress of the closed form to a relative 1.2e-13.
   returns NaN for such an element.
 * The explicit solver needs a substep short enough for the stiffness and the element size, as for the other models.
   A nearly incompressible material (nu close to 0.5) has a large bulk modulus and needs a much shorter substep.
+* Under the explicit FEM solver, the velocity damping `damping` of `FEMOptions` scales the velocity of the vertices
+  each substep after the elastic forces act and before gravity does, as in upstream. A body at rest then carries
+  exp(damping * substep) times its weight: 0.6% more for a damping of 30 at substeps of 2e-4 s. The Rayleigh damping
+  of the implicit solver vanishes at rest, so that a body there carries its weight alone.
 * The gradients of the new models through a differentiable rollout are not validated in this release.
 * `DeformableContact` reads the contacts of FEM entities with rigid geoms under the legacy and the SAP couplers. The
   contacts with MPM, SPH and PBD, and the IPC coupler, are left for a later release. The legacy coupler pushes the

@@ -97,3 +97,6 @@ python examples/deformable/hyperelastic_materials.py
   with `requires_grad` takes the explicit solver.
 * An element that turns inside out gets a NaN stress, and the solver reports it through its error mechanism.
 * A nearly incompressible material (nu close to 0.5) needs a much shorter substep under the explicit solver.
+* Under the explicit solver, the velocity damping `damping` scales the elastic forces of each substep but not gravity,
+  so that a body at rest carries exp(damping * substep) times its weight, 0.6% more for a damping of 30 at substeps of
+  2e-4 s.

@@ -16,6 +16,7 @@ release notes list the tests and what each checks.
 | Stress of the MPM materials | `test_cauchy_stress` (MPM) | closed forms at the deformation gradient |
 | Stress as gradient of the energy | `test_hyperelastic_stress_is_energy_gradient` | finite differences of the energy |
 | Dynamics of the new models | `test_explicit_models_rest_on_ground` | static balance, -rho * g * z_c |
+| New models under the implicit solver and SAP | `test_implicit_hyperelastic_models` | static balance of a hanging block |
 | Contact sensor, legacy and SAP couplers | `test_deformable_vertices_force` | weight, pressure, Coulomb friction |
 | Reaction on a rigid table | `test_legacy_coupler_rigid_fem_reaction` | weight of the FEM entity |
 | Grasp data recorder | `test_grasp_data_writer` | recorded samples against the state |
@@ -31,6 +32,20 @@ at a uniaxial stretch, a compression, a simple shear and a generic deformation g
 | First Piola-Kirchhoff stress against finite differences of the energy | 1.3e-9 of mu0 | 1.2e-9 of mu0 |
 
 An inverted element (J <= 0) gives NaN stress and energy for the three hyperelastic models, which the solver reports.
+
+The implicit solver takes the Hessian of the three models from its analytic eigensystem. Where no eigenvalue is
+clamped, its product with a change of F matches the central differences of the stress to a relative 3.3e-10. A block of
+each model hanging from its clamped top face, stretched by 9% to 15% under its own weight, comes to rest with the volume
+integral of its vertical stress balancing the moment of the weights of its free vertices:
+
+| Solver and coupler | Relative error of the balance | Largest distance to the rest shape of the first row |
+|---|---|---|
+| implicit, legacy coupler | 4e-8 to 2.6e-6 | - |
+| implicit, SAP coupler | 1.9e-5 to 4.4e-5 | 0.6 um |
+| explicit, legacy coupler, damping 30 | 6.0e-3 | 62 to 104 um |
+
+The explicit solver damps the elastic forces of each substep and not gravity, so that its rest carries
+exp(damping * substep) times the weight, 1.006018 here, as the error shows to its last digit.
 
 ## Fit to rubber measurements
 

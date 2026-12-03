@@ -15,6 +15,7 @@ fork의 시험은 기존 센서, FEM, MPM, 결합, 기울기 시험과 함께 CP
 | MPM 재료의 응력 | `test_cauchy_stress` (MPM) | 변형 기울기에서의 닫힌 형태 |
 | 에너지 기울기로서의 응력 | `test_hyperelastic_stress_is_energy_gradient` | 에너지의 유한 차분 |
 | 새 모델의 동역학 | `test_explicit_models_rest_on_ground` | 정적 평형, -rho * g * z_c |
+| implicit 솔버와 SAP에서 새 모델 | `test_implicit_hyperelastic_models` | 매단 블록의 정적 평형 |
 | 접촉 센서, legacy와 SAP coupler | `test_deformable_vertices_force` | 무게, 압력, Coulomb 마찰 |
 | 강체 탁자의 반력 | `test_legacy_coupler_rigid_fem_reaction` | FEM 엔티티의 무게 |
 | 쥐기 데이터 레코더 | `test_grasp_data_writer` | 기록된 샘플과 상태 |
@@ -30,6 +31,19 @@ FEM 모델 여섯 개의 응력을 같은 변형 에너지의 독립적인 닫�
 | 제1 Piola-Kirchhoff 응력과 에너지 유한 차분 | mu0의 1.3e-9 | mu0의 1.2e-9 |
 
 뒤집힌 요소(J <= 0)는 세 초탄성 모델 모두 응력과 에너지가 NaN이 되고, 솔버가 이를 알립니다.
+
+implicit 솔버는 세 모델의 Hessian을 해석적 고유계로 구합니다. 고윳값을 하나도 자르지 않은 요소에서는 F의 변화와 곱한
+값이 응력의 중심 차분과 상대 3.3e-10 안에서 일치합니다. 각 모델의 블록을 윗면을 고정해 매달아 자기 무게로 9~15%
+늘이면, 멈춘 뒤 수직 응력의 부피 적분이 자유 꼭짓점 무게의 모멘트와 평형을 이룹니다.
+
+| 솔버와 coupler | 평형식 상대 오차 | 첫 줄의 정지 모양과의 최대 거리 |
+|---|---|---|
+| implicit, legacy coupler | 4e-8 ~ 2.6e-6 | - |
+| implicit, SAP coupler | 1.9e-5 ~ 4.4e-5 | 0.6 um |
+| explicit, legacy coupler, damping 30 | 6.0e-3 | 62 ~ 104 um |
+
+explicit 솔버는 서브스텝마다 탄성력에만 감쇠를 곱하고 중력에는 곱하지 않습니다. 그래서 정지 상태에서 무게의
+exp(damping × 서브스텝)배, 여기서는 1.006018배를 받칩니다. 오차가 이 값과 끝자리까지 같습니다.
 
 ## 고무 측정값 맞춤
 

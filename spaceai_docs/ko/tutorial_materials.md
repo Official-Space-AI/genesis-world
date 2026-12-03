@@ -92,3 +92,5 @@ python examples/deformable/hyperelastic_materials.py
   솔버는 세 모델을 미분하지 않으므로, `requires_grad` 장면은 explicit 솔버를 씁니다.
 * 뒤집힌 요소(J <= 0)는 응력이 NaN이 되고, 솔버가 오류 장치로 이를 알립니다.
 * 거의 비압축성인 재료(nu가 0.5에 가까움)는 explicit 솔버에서 훨씬 짧은 서브스텝이 필요합니다.
+* explicit 솔버의 속도 감쇠 `damping`은 서브스텝마다 탄성력에만 곱해지고 중력에는 곱해지지 않습니다. 그래서 정지한
+  물체는 무게의 exp(damping × 서브스텝)배를 받칩니다. damping 30, 서브스텝 2e-4 s에서는 0.6% 더 받칩니다.
