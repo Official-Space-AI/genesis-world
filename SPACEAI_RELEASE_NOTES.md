@@ -299,7 +299,7 @@ New tests:
   together, the time of each sample, the last sample against the state the run ends at, and the YAML description.
 
 The tests pass on the CPU backend and on the CUDA backend (NVIDIA RTX PRO 6000 Blackwell), together with the existing
-tests of the sensors, FEM, MPM, coupling, gradient and recorder suites: 248 tests on each backend, 5 of them skipped for
+tests of the sensors, FEM, MPM, coupling, gradient and recorder suites: 250 tests on each backend, 5 of them skipped for
 the ray tracer, which is not installed. They pass on the CUDA backend in debug mode too. The two examples run as tests
 too. Each bound is set at 1.5 to 5 times the worst value
 measured over both backends. The two backends agree to rounding: a cube resting on the ground gives the same mean
