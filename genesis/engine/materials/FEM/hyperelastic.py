@@ -295,3 +295,36 @@ def func_ogden_energy(mu: qd.types.vector(3), alpha: qd.types.vector(3), k: floa
             # An inactive term holds a zero coefficient
             energy = energy + mu[i_p] / alpha[i_p] * (stretches_sum - 3.0)
     return energy
+
+
+@qd.func
+def func_hyperelastic_hessian_product(
+    U: qd.types.matrix(3, 3),
+    V: qd.types.matrix(3, 3),
+    stretch: qd.types.matrix(3, 3),
+    shear: qd.types.vector(6),
+    dF: qd.types.matrix(3, 3),
+):
+    """
+    Return the product of the Hessian of the energy density of a hyperelastic element with a change of deformation,
+    from its eigensystem.
+
+    In the frame G = U^T dF V of the singular vectors U and V of the deformation gradient, the block `stretch` acts on
+    the diagonal of G, and each pair (i, j) of its off-diagonal entries splits into a flip mode, (G_ij + G_ji) / 2, and
+    a twist mode, (G_ij - G_ji) / 2, scaled by their eigenvalues `shear[p]` and `shear[3 + p]` for the pair p in the
+    order (0, 1), (0, 2), (1, 2).
+    """
+    PAIRS = qd.static(((0, 1), (0, 2), (1, 2)))
+
+    G = U.transpose() @ dF @ V
+    d = stretch @ qd.Vector([G[0, 0], G[1, 1], G[2, 2]], dt=gs.qd_float)
+    D = qd.Matrix.zero(gs.qd_float, 3, 3)
+    for i_k in qd.static(range(3)):
+        D[i_k, i_k] = d[i_k]
+    for i_p in qd.static(range(3)):
+        i_k, j_k = qd.static(PAIRS[i_p])
+        flip = 0.5 * (G[i_k, j_k] + G[j_k, i_k]) * shear[i_p]
+        twist = 0.5 * (G[i_k, j_k] - G[j_k, i_k]) * shear[3 + i_p]
+        D[i_k, j_k] = flip + twist
+        D[j_k, i_k] = flip - twist
+    return U @ D @ V.transpose()

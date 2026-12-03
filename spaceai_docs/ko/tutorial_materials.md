@@ -87,6 +87,8 @@ python examples/deformable/hyperelastic_materials.py
 
 ## 한계
 
-* implicit FEM 솔버는 `linear`와 `linear_corotated`만 돌립니다. 세 모델 중 하나가 든 장면을 컴파일하면 예외를 던집니다.
+* implicit FEM 솔버와 이를 쓰는 SAP coupler는 세 모델을 각 서브스텝 시작의 에너지 Hessian으로 풉니다. 음의 고윳값은
+  0으로 둡니다. 풀이는 모델의 정확한 응력과 평형을 맞추고, 고윳값을 자른 Hessian은 반복의 방향만 정합니다. implicit
+  솔버는 세 모델을 미분하지 않으므로, `requires_grad` 장면은 explicit 솔버를 씁니다.
 * 뒤집힌 요소(J <= 0)는 응력이 NaN이 되고, 솔버가 오류 장치로 이를 알립니다.
 * 거의 비압축성인 재료(nu가 0.5에 가까움)는 explicit 솔버에서 훨씬 짧은 서브스텝이 필요합니다.

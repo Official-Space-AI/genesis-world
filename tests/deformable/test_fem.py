@@ -1745,14 +1745,13 @@ def test_cauchy_stress(n_envs, use_implicit_solver, show_viewer):
     materials = [
         gs.materials.FEM.Elastic(E=E, nu=NU, model="linear"),
         gs.materials.FEM.Elastic(E=E, nu=NU, model="linear_corotated"),
+        gs.materials.FEM.Yeoh(c10=2e4, c20=-1e3, c30=1e2, nu=NU),
+        gs.materials.FEM.MooneyRivlin(c10=1.5e4, c01=5e3, nu=NU),
+        gs.materials.FEM.Ogden(mus=(3e4, 1e3, -1e3), alphas=(1.5, 5.0, -2.0), nu=NU),
     ]
+    # The implicit solver does not run the stable Neo-Hookean model, as in Genesis
     if not use_implicit_solver:
-        materials += [
-            gs.materials.FEM.Elastic(E=E, nu=NU, model="stable_neohookean"),
-            gs.materials.FEM.Yeoh(c10=2e4, c20=-1e3, c30=1e2, nu=NU),
-            gs.materials.FEM.MooneyRivlin(c10=1.5e4, c01=5e3, nu=NU),
-            gs.materials.FEM.Ogden(mus=(3e4, 1e3, -1e3), alphas=(1.5, 5.0, -2.0), nu=NU),
-        ]
+        materials.append(gs.materials.FEM.Elastic(E=E, nu=NU, model="stable_neohookean"))
     entities = [
         scene.add_entity(
             morph=gs.morphs.Box(
@@ -1967,3 +1966,76 @@ def test_explicit_models_rest_on_ground(show_viewer):
         sigma_zz_mean = (stresses[..., 2, 2] * elements_V).sum(dim=-1) / elements_V.sum(dim=-1)
         com_z = (elements_pos.mean(dim=-2)[..., 2] * elements_V).sum(dim=-1) / elements_V.sum(dim=-1)
         assert_allclose(sigma_zz_mean, -RHO * GRAVITY * com_z, tol=5e-2)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("coupler_type", [gs.options.LegacyCouplerOptions, gs.options.SAPCouplerOptions])
+def test_implicit_hyperelastic_models(coupler_type, show_viewer):
+    BLOCK_SIZE = 0.1
+    RHO = 1000.0
+    GRAVITY = 9.81
+    NU = 0.3
+
+    # Soft enough for their own weight to stretch the blocks by 10% to 15%, where the models part from linear elasticity
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-2,
+            substeps=2,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        fem_options=gs.options.FEMOptions(
+            use_implicit_solver=True,
+            damping_alpha=5.0,
+        ),
+        coupler_options=coupler_type(),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.3, -1.2, 0.5),
+            camera_lookat=(0.3, 0.0, 0.45),
+        ),
+        show_viewer=show_viewer,
+    )
+    materials = [
+        gs.materials.FEM.Yeoh(c10=1e3, c20=-50.0, c30=10.0, nu=NU, rho=RHO),
+        gs.materials.FEM.MooneyRivlin(c10=8e2, c01=2e2, nu=NU, rho=RHO),
+        gs.materials.FEM.Ogden(mus=(1.5e3, 50.0, -50.0), alphas=(1.5, 5.0, -2.0), nu=NU, rho=RHO),
+    ]
+    blocks = [
+        scene.add_entity(
+            morph=gs.morphs.Box(
+                size=(BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE),
+                pos=(0.3 * i_m, 0.0, 0.5),
+            ),
+            material=material,
+        )
+        for i_m, material in enumerate(materials)
+    ]
+    scene.build(n_envs=2)
+
+    # Clamp the top face of each block, from which it hangs
+    blocks_is_clamped = []
+    for block in blocks:
+        verts_pos_0 = block.init_positions
+        is_clamped = verts_pos_0[:, 2] > verts_pos_0[:, 2].max() - gs.EPS
+        block.set_vertex_constraints(torch.nonzero(is_clamped)[:, 0])
+        blocks_is_clamped.append(is_clamped)
+
+    for _ in range(300):
+        scene.step()
+
+    verts_mass = qd_to_torch(scene.fem_solver.fem_info.vertices.mass)
+    for block, is_clamped in zip(blocks, blocks_is_clamped):
+        verts_pos = block.get_verts_pos()
+        assert (torch.linalg.norm(block.get_verts_vel(), dim=-1) < 2e-5).all()
+        z_top = verts_pos[..., 2].max(dim=-1).values
+        assert ((z_top - verts_pos[..., 2].min(dim=-1).values) > 1.09 * BLOCK_SIZE).all()
+
+        # At rest, the free vertices balance their weight with the forces of the elements on them, whose moment about
+        # the clamped face sums the stress over the elements: sum_e V_e sigma_zz,e = g sum_v m_v (z_top - z_v) over the
+        # free vertices, for the stress of the model itself
+        elements_pos = verts_pos[:, block.get_el2v()]
+        elements_V = torch.linalg.det(elements_pos[..., :3, :] - elements_pos[..., 3:, :]).abs() / 6.0
+        stresses = block.get_cauchy_stress()
+        moment_stress = (stresses[..., 2, 2] * elements_V).sum(dim=-1)
+        mass = verts_mass[block.v_start : block.v_start + block.n_vertices][~is_clamped]
+        moment_weight = GRAVITY * (mass * (z_top[:, None] - verts_pos[:, ~is_clamped, 2])).sum(dim=-1)
+        assert_allclose(moment_stress, moment_weight, tol=2e-4)

@@ -23,7 +23,7 @@ scene = gs.Scene(
 scene.add_entity(gs.morphs.Plane())
 cube = scene.add_entity(
     morph=gs.morphs.Box(size=(0.05, 0.05, 0.05), pos=(0.65, 0.0, 0.025), nobisect=False, maxvolume=2e-6),
-    material=gs.materials.FEM.Elastic(E=1e5, nu=0.45, rho=1000.0, model="linear_corotated"),
+    material=gs.materials.FEM.Yeoh(c10=1.7e4, c20=-5e2, c30=1e2, nu=0.45, rho=1000.0),
 )
 franka = scene.add_entity(
     morph=gs.morphs.MJCF(file="xml/franka_emika_panda/panda.xml"),
@@ -71,7 +71,7 @@ scene.add_recorder(
     rec_options=gs.recorders.GraspDataFile(
         filename="out/grasp_data.h5",
         hz=20.0,
-        metadata={"object": "cube, 0.05 m", "material": {"model": "linear_corotated", "E": 1e5, "nu": 0.45}},
+        metadata={"object": "cube, 0.05 m", "material": {"model": "yeoh", "c10": 1.7e4, "nu": 0.45}},
     ),
 )
 scene.build()
@@ -106,7 +106,7 @@ The coupler resolves the contacts, and its choice sets what the pressure of the 
   surface of the geoms within a substep, so that the pressure around each vertex depends on the substep and on the
   mesh: it tells where the object is touched more than how hard.
 * The SAP coupler resolves the contacts with the elasticity of the object, which gives the distribution of the
-  pressure. It needs the implicit FEM solver and its materials, `linear` and `linear_corotated`:
+  pressure. It needs the implicit FEM solver, which runs every FEM model but `stable_neohookean`:
 
 ```python
 scene = gs.Scene(

@@ -22,7 +22,7 @@ scene = gs.Scene(
 scene.add_entity(gs.morphs.Plane())
 cube = scene.add_entity(
     morph=gs.morphs.Box(size=(0.05, 0.05, 0.05), pos=(0.65, 0.0, 0.025), nobisect=False, maxvolume=2e-6),
-    material=gs.materials.FEM.Elastic(E=1e5, nu=0.45, rho=1000.0, model="linear_corotated"),
+    material=gs.materials.FEM.Yeoh(c10=1.7e4, c20=-5e2, c30=1e2, nu=0.45, rho=1000.0),
 )
 franka = scene.add_entity(
     morph=gs.morphs.MJCF(file="xml/franka_emika_panda/panda.xml"),
@@ -69,7 +69,7 @@ scene.add_recorder(
     rec_options=gs.recorders.GraspDataFile(
         filename="out/grasp_data.h5",
         hz=20.0,
-        metadata={"object": "cube, 0.05 m", "material": {"model": "linear_corotated", "E": 1e5, "nu": 0.45}},
+        metadata={"object": "cube, 0.05 m", "material": {"model": "yeoh", "c10": 1.7e4, "nu": 0.45}},
     ),
 )
 scene.build()
@@ -101,8 +101,8 @@ with h5py.File("out/grasp_data.h5") as f:
 
 * 기본인 legacy coupler는 힘의 합과 마찰을 맞게 냅니다. 서브스텝 안에서 꼭짓점을 geom 표면에 멈춰 세우므로 꼭짓점 주변
   압력은 서브스텝과 메시에 따라 달라집니다. 얼마나 세게보다는 어디가 더 눌렸는지를 알려 줍니다.
-* SAP coupler는 접촉을 물체의 탄성과 함께 풀어 압력 분포를 냅니다. implicit FEM 솔버와 그 재료(`linear`,
-  `linear_corotated`)가 필요합니다.
+* SAP coupler는 접촉을 물체의 탄성과 함께 풀어 압력 분포를 냅니다. implicit FEM 솔버가 필요하고, 이 솔버는
+  `stable_neohookean`을 뺀 모든 FEM 모델을 돌립니다.
 
 ```python
 scene = gs.Scene(

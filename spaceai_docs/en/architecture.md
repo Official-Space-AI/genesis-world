@@ -37,8 +37,9 @@ the small-strain shear modulus mu0, the bulk modulus and the Young's modulus fro
 through the `FEMModel` enumeration, with a stress function and an energy function per model in
 `genesis/engine/solvers/fem_solver.py`.
 
-The explicit FEM solver runs every model. The implicit solver runs the models whose energy is quadratic in the
-positions of a substep, `linear` and `linear_corotated`.
+The explicit FEM solver runs every model. The implicit solver runs `linear` and `linear_corotated`, whose energy is
+quadratic in the positions of a substep, and the three hyperelastic models with the Hessian of their energy at the start
+of the substep, its negative eigenvalues set to zero. It does not run `stable_neohookean`, as in Genesis.
 
 ### Stress and deformation getters
 

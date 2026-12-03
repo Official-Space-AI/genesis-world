@@ -91,7 +91,9 @@ python examples/deformable/hyperelastic_materials.py
 
 ## Limits
 
-* The implicit FEM solver runs `linear` and `linear_corotated` alone. It raises when it compiles a scene with one of the
-  three models.
+* The implicit FEM solver, and the SAP coupler with it, steps the three models with the Hessian of their energy at the
+  start of each substep, its negative eigenvalues set to zero. The solve balances the exact stress of the model, while
+  the clamped Hessian steers its iterations alone. The implicit solver does not differentiate the three models: a scene
+  with `requires_grad` takes the explicit solver.
 * An element that turns inside out gets a NaN stress, and the solver reports it through its error mechanism.
 * A nearly incompressible material (nu close to 0.5) needs a much shorter substep under the explicit solver.

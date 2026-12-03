@@ -33,8 +33,9 @@
 탄성계수 mu0, 체적 탄성계수, 영률을 계산합니다. 솔버는 `FEMModel` 열거형으로 모델을 고르며, 모델마다 응력 함수와 에너지
 함수가 `genesis/engine/solvers/fem_solver.py`에 있습니다.
 
-explicit FEM 솔버는 모든 모델을 돌립니다. implicit 솔버는 서브스텝 위치에 대해 에너지가 2차식인 모델, 곧 `linear`와
-`linear_corotated`만 돌립니다.
+explicit FEM 솔버는 모든 모델을 돌립니다. implicit 솔버는 서브스텝 위치에 대해 에너지가 2차식인 `linear`와
+`linear_corotated`를 돌리고, 세 초탄성 모델은 서브스텝 시작의 에너지 Hessian에서 음의 고윳값을 0으로 두어 돌립니다.
+Genesis와 같이 `stable_neohookean`은 돌리지 않습니다.
 
 ### 응력과 변형 getter
 

@@ -79,6 +79,14 @@ unchanged.
   the Genesis version and the user metadata.
 * The explicit FEM solver now supports the `linear_corotated` model, linearized about the rotation of the polar
   decomposition of F. In upstream v1.5.0, this model raises under the explicit solver.
+* The implicit FEM solver, and the SAP coupler that runs it, support `Yeoh`, `MooneyRivlin` and `Ogden`. Their energy
+  is not quadratic in the positions of a substep, so the solver takes the Hessian of the energy at the start of the
+  substep from its analytic eigensystem (Smith et al., 2019): the second derivatives over the singular values of F,
+  from central differences of the principal stresses, and the flip and twist eigenvalues of each pair of singular
+  values. The negative eigenvalues are set to zero, which keeps the Hessian positive semi-definite where the energy is
+  not convex, as the PCG solve and the SAP coupler need. The gradient is the exact stress of the model, so the solve
+  balances it at convergence, while the Hessian steers the iterations alone. Where no eigenvalue is clamped, the
+  product of this Hessian with a change of F matches the central differences of the stress to a relative 3e-10.
 
 ### Models
 
@@ -142,9 +150,13 @@ stress of the closed form to a relative 1.2e-13.
 
 ### Limitations
 
-* Only the explicit FEM solver supports `Yeoh`, `MooneyRivlin` and `Ogden`. The implicit solver raises when it compiles
-  a scene that holds one of them, as it does for `stable_neohookean`. The implicit solver, its line search and its
-  backward pass assume an energy quadratic in the end positions of a substep, which a hyperelastic model breaks.
+* The implicit FEM solver does not differentiate `Yeoh`, `MooneyRivlin` and `Ogden`: its backward pass takes the
+  Hessian of the energy as constant over a substep, so a scene with `requires_grad` that holds one of them raises at
+  build. The explicit solver runs such a scene. The implicit solver does not run `stable_neohookean`, as in upstream.
+* The SAP coupler solves the motion of the FEM vertices from a quadratic model of their energy about the start of the
+  substep, exact for `linear` and `linear_corotated`. For a hyperelastic model, the force balance at rest of an entity
+  without contact, whose reference motion includes a fall under gravity over the substep, then differs from the exact
+  one by a relative 4e-5 for blocks hanging under their own weight at substeps of 5e-3 s.
 * The three new constitutive models are FEM materials. The MPM materials keep the models of Genesis.
 * An element of `Yeoh`, `MooneyRivlin` or `Ogden` that turns inside out (J <= 0) gets a NaN stress. Its vertices then
   turn NaN, and the solver reports "NaN detected in FEM states" through its error mechanism. `get_cauchy_stress`
@@ -166,9 +178,9 @@ stress of the closed form to a relative 1.2e-13.
 * The SAP coupler solves the contacts through a pressure field over a layer of the FEM entity. With substeps of 1e-3 s,
   the same sphere sinks 0.2 to 0.3 mm deeper than the Hertz solution, the pressure in the inner half of the contact
   follows it to 5% to 27%, and the contact spreads 50% wider than the Hertz radius, with 10% to 20% of the force outside
-  it. The SAP coupler runs the implicit FEM solver, with the `linear` and `linear_corotated` models alone.
+  it. The SAP coupler runs the implicit FEM solver, with every FEM model but `stable_neohookean`.
 * A refined mesh has small elements, which need a short substep under the explicit solver. The grasp example uses the
-  implicit solver and the `linear_corotated` model for this reason.
+  implicit solver for this reason, with a cube of the Yeoh model.
 
 ### Correspondence with the project plan
 
@@ -214,7 +226,8 @@ pip install "genesis-world[grasp] @ git+https://github.com/Official-Space-AI/gen
 * `examples/deformable/hyperelastic_materials.py`: a cube of each of the three models rests on the ground, and the
   script prints its height, its mean vertical stress against the static balance -rho * g * z_c, and its largest von
   Mises stress.
-* `examples/sensors/grasp_data_franka.py`: a Franka arm grasps and lifts a FEM cube while `GraspDataFile` records at
+* `examples/sensors/grasp_data_franka.py`: a Franka arm grasps and lifts a soft rubber cube of the Yeoh model, under
+  the implicit FEM solver, while `GraspDataFile` records at
   20 Hz the RGB, depth and segmentation images of a camera, the positions, stress, von Mises stress and deformation
   gradient of the cube, the reading of `DeformableContact` and the joint positions of the arm.
 
@@ -259,7 +272,7 @@ New tests:
 * `test_cauchy_stress` (FEM): zero stress at rest, the reference values of the three new models, the closed forms of
   the other models, the von Mises stress, the deformation gradient, agreement with linear elasticity under small
   strains, and rotation invariance. It runs with and without parallel environments, and under the implicit solver for
-  the models it supports.
+  every model but `stable_neohookean`.
 * `test_cauchy_stress` (MPM): the active stress of a muscle at rest, and the stress of the particles inside a cube given
   a uniform velocity gradient, an expansion by 15% in volume and a shear with a rotation, against the closed form of
   each material at the deformation gradient the gradient yields, and that deformation gradient.
@@ -267,6 +280,10 @@ New tests:
   deformation and at one with two equal stretches.
 * `test_explicit_models_rest_on_ground`: a cube of each FEM model falls on the ground and comes to rest. The
   test checks no penetration, rest, and the static balance of the mean vertical stress, -rho * g * z_c.
+* `test_implicit_hyperelastic_models`, under the legacy and the SAP couplers: a block of each of the three models hangs
+  from its clamped top face under the implicit solver, stretched by 9% to 15% under its own weight. At rest, the
+  volume integral of the vertical stress of the model balances the moment of the weights of the free vertices about
+  the clamped face, which holds for the exact stress alone.
 * `test_deformable_vertices_force` (`tests/sensors/test_contact.py`), under the legacy and the SAP couplers: a FEM cube
   resting on the ground, whose surface vertices of the base alone read a force, whose normal forces carry its weight
   and whose pressure is its weight over its base, then, under the SAP coupler, a rigid plate resting on it, whose

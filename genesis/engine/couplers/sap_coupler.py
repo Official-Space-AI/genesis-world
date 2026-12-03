@@ -3023,7 +3023,9 @@ def kernel_init_sap_solve(
         # energy of every material of the implicit solver is quadratic in the positions at the end of the substep, so
         # that the cost of the vertices at v is 1/2 (v - v_ref)^T A (v - v_ref) + g_ref^T (v - v_ref) up to a constant,
         # A being its Hessian and g_ref = -dt f(x + dt v_ref) its gradient at the reference velocity, f the forces of
-        # the implicit solver at the end positions. This spares solving the free velocities.
+        # the implicit solver at the end positions. This spares solving the free velocities. A hyperelastic material
+        # takes this quadratic model of its energy about the reference velocity, with the Hessian the implicit solver
+        # gives it (see 'func_element_hessian_product'): the contacts then balance its exact stress once at rest.
         for i_e, i_b in qd.ndrange(
             *fem_state.elements_energy.energy.shape, axes=qd.static(eoa(fem_state.elements_energy.energy))
         ):

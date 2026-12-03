@@ -29,6 +29,7 @@ from genesis.engine.materials.FEM.elastic import (
     func_stable_neohookean_stress,
 )
 from genesis.engine.materials.FEM.hyperelastic import (
+    func_hyperelastic_hessian_product,
     func_mooney_rivlin_energy,
     func_mooney_rivlin_stress,
     func_ogden_energy,
@@ -76,7 +77,7 @@ from genesis.utils.data import (
     field,
     iter_data,
 )
-from genesis.utils.geom import qd_inv_quat, qd_transform_by_quat, qd_transform_quat_by_quat
+from genesis.utils.geom import qd_inv_quat, qd_svd, qd_transform_by_quat, qd_transform_quat_by_quat
 from genesis.utils.misc import (
     broadcast_tensor,
     get_gpu_core_count,
@@ -167,6 +168,8 @@ IMPLICIT = "implicit"
 # implicit solver.
 COROTATED = "corotated"
 MUSCLE_FIBERS = "muscle_fibers"
+# The eigensystem of the Hessian of the energy of the hyperelastic elements under the implicit solver
+HYPERELASTIC = "hyperelastic"
 # The coefficients of the elements of each hyperelastic model parameterized by its own coefficients
 YEOH = "yeoh"
 MOONEY_RIVLIN = "mooney_rivlin"
@@ -218,11 +221,19 @@ class FEMElementsMaterial(Data, kind=DataKind.SCRATCH, shape=(ELEMENTS, ENVS)):
     The data the materials compute for each element from the deformation at the start of a substep.
 
     `rotation` is the rotation the linear corotated model linearizes about, and `fiber_dir` the direction of the fibers
-    of a muscle, along which the implicit solver applies its active stress.
+    of a muscle, along which the implicit solver applies its active stress. The `hessian_*` arrays hold the eigensystem
+    of the Hessian of the energy density of a hyperelastic element, its eigenvalues clamped at zero (see
+    'func_hyperelastic_hessian_precompute'): the singular vectors `hessian_u` and `hessian_v` of the deformation
+    gradient, the block of the Hessian over the singular values `hessian_stretch`, and the eigenvalues of the flip and
+    twist modes of each pair of singular values `hessian_shear`.
     """
 
     rotation: qd.Tensor = field((float, (3, 3)), labels=COROTATED)
     fiber_dir: qd.Tensor = field((float, 3), labels=MUSCLE_FIBERS)
+    hessian_u: qd.Tensor = field((float, (3, 3)), labels=HYPERELASTIC)
+    hessian_v: qd.Tensor = field((float, (3, 3)), labels=HYPERELASTIC)
+    hessian_stretch: qd.Tensor = field((float, (3, 3)), labels=HYPERELASTIC)
+    hessian_shear: qd.Tensor = field((float, 6), labels=HYPERELASTIC)
 
 
 class FEMVerticesEnergy(Data, kind=DataKind.SCRATCH, shape=(VERTICES, ENVS)):
@@ -569,6 +580,7 @@ class FEMData(Data):
                 MOONEY_RIVLIN: not config.has_mooney_rivlin,
                 OGDEN: not config.has_ogden,
                 MUSCLE_FIBERS: not (is_implicit and config.has_muscle),
+                HYPERELASTIC: not (is_implicit and (config.has_yeoh or config.has_mooney_rivlin or config.has_ogden)),
                 CORNER_BLOCKS: not config.enable_cooperative_kernels and not is_implicit,
             }
         super().__init__(
@@ -664,6 +676,17 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         entities_volume = [entity for entity in self._entities if not isinstance(entity.material, FEM.Cloth)]
         materials = [entity.material for entity in entities_volume]
         models = {material.model_id for material in materials}
+        # The adjoint solve of the implicit solver takes the Hessian of the energy as constant over a substep, which the
+        # energy of a hyperelastic model is not quadratic enough for (see 'func_element_hessian_product').
+        if (
+            self._use_implicit_solver
+            and self._requires_grad
+            and models & {FEMModel.YEOH, FEMModel.MOONEY_RIVLIN, FEMModel.OGDEN}
+        ):
+            gs.raise_exception(
+                "The implicit FEM solver does not differentiate the Yeoh, MooneyRivlin and Ogden materials. Use the "
+                "explicit solver for a differentiable scene with them."
+            )
         # The clusters of each entity of elements (see 'FEMCoarseSolve'). Every entity holds one cluster, then the
         # entities double their clusters in turn as long as theirs keep MIN_CLUSTER_VERTICES vertices, up to
         # MAX_ENTITY_CLUSTERS, and the scene MAX_SCENE_CLUSTERS.
@@ -1010,7 +1033,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
 
         The end positions x+ are the root of the forces R(x+; x, v, actu), whose Jacobian with respect to x+ is minus
         the Hessian H of the incremental energy, symmetric and constant since every material the implicit solver
-        supports has an energy quadratic in x+. The adjoint solve H lambda = g of the adjoint g of x+ runs the
+        differentiates has an energy quadratic in x+. The adjoint solve H lambda = g of the adjoint g of x+ runs the
         preconditioned conjugate gradient (PCG) of the solve, then the autodiff of the forces seeded with lambda adds
         lambda^T dR/d(input) to the adjoint of every input but the data the materials compute from the start of the
         substep, which autodiff takes as constant and the closed-form reverse of the materials carries to the start
@@ -1487,6 +1510,12 @@ def func_element_model(i_e: int, fem_info: FEMInfo, fem_config: qd.template()):
 
 
 @qd.func
+def func_is_model_hyperelastic(model: int):
+    """Whether a constitutive model is one of the hyperelastic models of SpaceAI, Yeoh, Mooney-Rivlin and Ogden."""
+    return model == FEMModel.YEOH or model == FEMModel.MOONEY_RIVLIN or model == FEMModel.OGDEN
+
+
+@qd.func
 def func_element_stress(
     i_e: int, J: float, F: qd.types.matrix(3, 3), actu: float, fem_info: FEMInfo, fem_config: qd.template()
 ):
@@ -1554,13 +1583,31 @@ def func_element_energy_gradient(
             energy, gradient = func_linear_energy_gradient(mu, lam, F)
     if qd.static(fem_config.has_stable_neohookean):
         gs.raise_exception("Gradient computation is not implemented for stable_neohookean model.")
-    if qd.static(fem_config.has_yeoh or fem_config.has_mooney_rivlin or fem_config.has_ogden):
-        gs.raise_exception("Gradient computation is not implemented for the yeoh, mooney_rivlin and ogden models.")
     if qd.static(fem_config.has_linear_corotated):
         if model == FEMModel.LINEAR_COROTATED:
             energy, gradient = func_linear_corotated_energy_gradient(
                 mu, lam, fem_state.elements_material.rotation[i_e, i_b], F
             )
+    # The gradient of the energy of a hyperelastic model is its first Piola-Kirchhoff stress (see 'func_element_stress')
+    if qd.static(fem_config.has_yeoh or fem_config.has_mooney_rivlin or fem_config.has_ogden):
+        J = F.determinant()
+        k = lam + 2.0 / 3.0 * mu
+        if qd.static(fem_config.has_yeoh):
+            if model == FEMModel.YEOH:
+                yeoh_c = fem_info.elements.yeoh_c[i_e]
+                energy = func_yeoh_energy(yeoh_c, k, J, F)
+                gradient = func_yeoh_stress(yeoh_c, k, J, F)
+        if qd.static(fem_config.has_mooney_rivlin):
+            if model == FEMModel.MOONEY_RIVLIN:
+                mooney_rivlin_c = fem_info.elements.mooney_rivlin_c[i_e]
+                energy = func_mooney_rivlin_energy(mooney_rivlin_c, k, J, F)
+                gradient = func_mooney_rivlin_stress(mooney_rivlin_c, k, J, F)
+        if qd.static(fem_config.has_ogden):
+            if model == FEMModel.OGDEN:
+                ogden_mu = fem_info.elements.ogden_mu[i_e]
+                ogden_alpha = fem_info.elements.ogden_alpha[i_e]
+                energy = func_ogden_energy(ogden_mu, ogden_alpha, k, J, F)
+                gradient = func_ogden_stress(ogden_mu, ogden_alpha, k, J, F)
     if qd.static(fem_config.has_muscle):
         if fem_info.elements.is_muscle[i_e]:
             stress = func_muscle_fiber_stress(
@@ -1642,13 +1689,88 @@ def func_element_hessian_product(
             dP = func_linear_hessian_product(mu, lam, dF)
     if qd.static(fem_config.has_stable_neohookean):
         gs.raise_exception("Hessian computation is not implemented for stable_neohookean model.")
-    if qd.static(fem_config.has_yeoh or fem_config.has_mooney_rivlin or fem_config.has_ogden):
-        gs.raise_exception("Hessian computation is not implemented for the yeoh, mooney_rivlin and ogden models.")
     if qd.static(fem_config.has_linear_corotated):
         if model == FEMModel.LINEAR_COROTATED:
             # The Hessian depends on the rotation of the element alone, taken at the start of the substep
             dP = func_linear_corotated_hessian_product(mu, lam, fem_state.elements_material.rotation[i_e, i_b], dF)
+    if qd.static(fem_config.has_yeoh or fem_config.has_mooney_rivlin or fem_config.has_ogden):
+        if func_is_model_hyperelastic(model):
+            # The Hessian at the start of the substep, its eigenvalues clamped at zero
+            dP = func_hyperelastic_hessian_product(
+                fem_state.elements_material.hessian_u[i_e, i_b],
+                fem_state.elements_material.hessian_v[i_e, i_b],
+                fem_state.elements_material.hessian_stretch[i_e, i_b],
+                fem_state.elements_material.hessian_shear[i_e, i_b],
+                dF,
+            )
     return dP
+
+
+@qd.func
+def func_hyperelastic_hessian_precompute(
+    i_e: int,
+    i_b: int,
+    F: qd.types.matrix(3, 3),
+    fem_state: FEMState,
+    fem_info: FEMInfo,
+    fem_config: qd.template(),
+):
+    """
+    Compute the eigensystem of the Hessian of the energy density of a hyperelastic element at the deformation gradient
+    `F` of the start of a substep, its eigenvalues clamped at zero.
+
+    With F = U S V^T, the Hessian of an isotropic energy psi of the singular values s splits into the block of the
+    second derivatives of psi, which acts on the diagonal of U^T dF V, and a block for each pair (i, j) of its
+    off-diagonal entries, of eigenvalues (psi_i - psi_j) / (s_i - s_j) for the flip mode and (psi_i + psi_j) /
+    (s_i + s_j) for the twist mode, psi_i being the derivatives of psi, the principal stresses (Smith et al., Analytic
+    eigensystems for isotropic distortion energies, 2019). The principal stresses come from the stress of the model at
+    diag(s), and the second derivatives from their central differences. The flip eigenvalue of two singular values
+    closer than the rounding allows takes its limit psi_ii - psi_ij. Clamping the eigenvalues at zero keeps the Hessian
+    positive semi-definite where that of the energy is not, as the PCG solve and the SAP coupler need: the solve then
+    balances the exact stress through its gradient, while the clamped Hessian only steers its iterations.
+    """
+    # The relative step of the central differences and the relative gap between two singular values below which the
+    # flip eigenvalue takes its limit, from the rounding of the simulation precision
+    FD_STEP = qd.static(1e-5 if gs.qd_float == qd.f64 else 5e-3)
+    FLIP_GAP = qd.static(1e-6 if gs.qd_float == qd.f64 else 1e-3)
+    PAIRS = qd.static(((0, 1), (0, 2), (1, 2)))
+
+    U, S, V = qd_svd(F)
+    s = qd.Vector([S[0, 0], S[1, 1], S[2, 2]], dt=gs.qd_float)
+    psi = qd.Vector.zero(gs.qd_float, 3)
+    A = qd.Matrix.zero(gs.qd_float, 3, 3)
+    # Each singular value moved up then down in turn, then the singular values themselves (i_d = 6, i_j = 3)
+    for i_d in range(7):
+        i_j = i_d // 2
+        sign = gs.qd_float(1 - 2 * (i_d % 2))
+        e_j = qd.Vector([qd.cast(i_j == i_k, gs.qd_float) for i_k in qd.static(range(3))], dt=gs.qd_float)
+        s_d = s + sign * FD_STEP * s * e_j
+        F_d = qd.Matrix.zero(gs.qd_float, 3, 3)
+        for i_k in qd.static(range(3)):
+            F_d[i_k, i_k] = s_d[i_k]
+        P = func_element_stress(i_e, s_d[0] * s_d[1] * s_d[2], F_d, 0.0, fem_info, fem_config)
+        psi_d = qd.Vector([P[0, 0], P[1, 1], P[2, 2]], dt=gs.qd_float)
+        if i_j < 3:
+            A = A + sign / (2.0 * FD_STEP) * psi_d.outer_product(e_j / s)
+        else:
+            psi = psi_d
+    A = 0.5 * (A + A.transpose())
+
+    # The positive part (A + |A|) / 2 of the block, |A| = W |D| W^T from its decomposition A = Q D W^T
+    _, D_A, W_A = qd_svd(A)
+    shear = qd.Vector.zero(gs.qd_float, 6)
+    for i_p in qd.static(range(3)):
+        i_k, j_k = qd.static(PAIRS[i_p])
+        flip = A[i_k, i_k] - A[i_k, j_k]
+        if qd.abs(s[i_k] - s[j_k]) > FLIP_GAP * (s[i_k] + s[j_k]):
+            flip = (psi[i_k] - psi[j_k]) / (s[i_k] - s[j_k])
+        twist = (psi[i_k] + psi[j_k]) / (s[i_k] + s[j_k])
+        shear[i_p] = qd.max(flip, 0.0)
+        shear[3 + i_p] = qd.max(twist, 0.0)
+    fem_state.elements_material.hessian_u[i_e, i_b] = U
+    fem_state.elements_material.hessian_v[i_e, i_b] = V
+    fem_state.elements_material.hessian_stretch[i_e, i_b] = 0.5 * (A + W_A @ qd.abs(D_A) @ W_A.transpose())
+    fem_state.elements_material.hessian_shear[i_e, i_b] = shear
 
 
 @qd.func
@@ -1666,6 +1788,9 @@ def func_element_precompute(
             fem_state.elements_material.rotation[i_e, i_b] = func_linear_corotated_rotation(
                 F, fem_info.rotation_atol[None]
             )
+    if qd.static(fem_config.has_yeoh or fem_config.has_mooney_rivlin or fem_config.has_ogden):
+        if func_is_model_hyperelastic(func_element_model(i_e, fem_info, fem_config)):
+            func_hyperelastic_hessian_precompute(i_e, i_b, F, fem_state, fem_info, fem_config)
     if qd.static(fem_config.has_muscle):
         if fem_info.elements.is_muscle[i_e]:
             fem_state.elements_material.fiber_dir[i_e, i_b] = func_muscle_fiber_dir(

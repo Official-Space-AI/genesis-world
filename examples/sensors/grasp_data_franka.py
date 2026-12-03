@@ -48,11 +48,13 @@ def main():
             nobisect=False,
             maxvolume=2e-6,
         ),
-        material=gs.materials.FEM.Elastic(
-            E=1e5,
+        # A soft rubber, its small-strain shear modulus 2 * c10 = 34 kPa
+        material=gs.materials.FEM.Yeoh(
+            c10=1.7e4,
+            c20=-5e2,
+            c30=1e2,
             nu=0.45,
             rho=1000.0,
-            model="linear_corotated",
         ),
     )
     franka = scene.add_entity(
@@ -97,7 +99,7 @@ def main():
             hz=20.0,
             metadata={
                 "object": "cube, 0.05 m",
-                "material": {"model": "linear_corotated", "E": 1e5, "nu": 0.45, "rho": 1000.0},
+                "material": {"model": "yeoh", "c10": 1.7e4, "c20": -5e2, "c30": 1e2, "nu": 0.45, "rho": 1000.0},
                 "gripper": "franka_emika_panda",
             },
         ),
