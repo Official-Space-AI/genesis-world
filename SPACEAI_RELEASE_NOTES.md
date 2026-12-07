@@ -186,25 +186,6 @@ stress of the closed form to a relative 1.2e-13.
 * A refined mesh has small elements, which need a short substep under the explicit solver. The grasp example uses the
   implicit solver for this reason, with a cube of the Yeoh model.
 
-### Correspondence with the project plan
-
-* The project plan describes the kernels as Taichi kernels. Genesis v1.5.0 writes its kernels in Quadrants, a kernel
-  language derived from Taichi, and so do the three models.
-* The project plan describes new material classes following the `update_stress` and `update_F_S_Jp` pattern. In
-  Genesis v1.5.0 this pattern belongs to the MPM materials. The FEM materials select their model through the `FEMModel`
-  enumeration and a stress function and an energy function per model, which the three models follow.
-* The Ogden model has three terms, the number the reference implementation of the dataset labels uses.
-* The Mooney-Rivlin parameters C1 and C2 of the project plan are `c10` and `c01`.
-* The project plan names the stress getter `get_cauchy_stress()`, which both FEM and MPM entities provide, with the von
-  Mises stress beside it.
-* The project plan describes a contact sensor that inherits the `Sensor[...]` generic. `DeformableContactSensor`
-  inherits `SimpleSensor[...]`, the subclass of `Sensor` for the sensors read every step, and registers itself through
-  its options class. The contact search is that of the legacy coupler, the signed distance of the vertices to the rigid
-  geoms, rather than a bounding volume hierarchy.
-* The project plan describes a data recorder that inherits `Recorder` with `@register_recording`. `GraspDataRecorder`
-  does so, for the options `gs.recorders.GraspDataFile`.
-* The project plan places the sensors under `sensors/`. Genesis v1.5.0 holds them in `genesis/engine/sensors/`.
-
 ### Installation
 
 ```bash
@@ -304,3 +285,8 @@ the ray tracer, which is not installed. They pass on the CUDA backend in debug m
 too. Each bound is set at 1.5 to 5 times the worst value
 measured over both backends. The two backends agree to rounding: a cube resting on the ground gives the same mean
 vertical stress in double precision to a relative 1e-10.
+
+Where the tests run: the workflow "SpaceAI checks" runs ruff, mypy on the modules of the fork, the CPU tests and the
+bills of materials on GitHub-hosted runners at every push. The workflow "SpaceAI GPU" needs a self-hosted GPU runner,
+which is not attached to this repository, so it reports "skipped" at every push. The CUDA runs above were made by hand
+with `.github/workflows/scripts/spaceai_gpu_suite.sh`, the script that workflow runs.

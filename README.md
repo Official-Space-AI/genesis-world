@@ -1,3 +1,20 @@
+> **This is the SpaceAI fork of Genesis World.** The branch `spaceai/v1.0` and the tag `v1.0.0-spaceai` add, on top of
+> Genesis v1.5.0: the Yeoh, Mooney-Rivlin and Ogden FEM materials, stress and deformation getters for FEM and MPM, a
+> per-vertex contact sensor for deformable bodies and a recorder that writes images and physical ground truth to one
+> HDF5 file. What changed, how it was checked and its limits are in the
+> [release notes](SPACEAI_RELEASE_NOTES.md); the guides are in [`spaceai_docs/`](spaceai_docs/).
+>
+> Install the fork from the tag (it is not on PyPI, where `genesis-world` is the upstream package):
+>
+> ```bash
+> pip install "genesis-world @ git+https://github.com/Official-Space-AI/genesis-world@v1.0.0-spaceai"
+> ```
+>
+> Questions and bug reports about the fork go to the
+> [OpenPhysGraspGen issues](https://github.com/Official-Space-AI/OpenPhysGraspGen/issues); see
+> [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Everything below this box is the upstream README.
+> The branch `main` follows upstream Genesis and holds none of these changes.
+
 ![Genesis World teaser](https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/HeroShot_Final.png)
 
 # Genesis World
