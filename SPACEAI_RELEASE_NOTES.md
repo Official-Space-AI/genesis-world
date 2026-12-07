@@ -48,6 +48,12 @@
 * `examples/sensors/mpm_contact_franka.py` (new)
 * `tests/sensors/test_contact.py`
 
+### Checks
+
+* The CPU job of the SpaceAI checks runs every test of the fork, and reports the share of the Python statements the
+  fork adds or changes in `genesis/` that they run, against the upstream commit of the base. It fails below 90%. The
+  bodies of the Quadrants kernels are left out of the count.
+
 ### Tests
 
 * `test_deformable_particles_force`: a MPM block bouncing on the ground, with and without parallel environments. At

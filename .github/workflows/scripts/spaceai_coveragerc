@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 SpaceAI
+# SPDX-License-Identifier: Apache-2.0
+# Added by SpaceAI (2026) to the fork of Genesis: the coverage settings of the tests of the fork (see
+# spaceai_fork_coverage.py). Quadrants compiles the bodies of its kernels and funcs, so the tracer never sees their lines.
+[run]
+source = genesis
+
+[report]
+exclude_also =
+    @qd\.kernel
+    @qd\.func
+    @qd\.real_func
+    @reversed_with

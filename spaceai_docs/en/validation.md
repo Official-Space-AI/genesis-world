@@ -9,6 +9,11 @@ The tests of the fork run with the existing tests of the sensors, FEM, MPM, coup
 backend and on the CUDA backend. Each bound is set at 1.5 to 5 times the worst value measured over both backends. The
 release notes list the tests and what each checks.
 
+The CPU job of the SpaceAI checks runs the tests of the fork under coverage and reports, in its summary, the share of
+the Python statements the fork adds or changes in `genesis/` that they run, against the upstream commit the fork is
+based on. The job fails below 90%. The bodies of the Quadrants kernels are compiled, so they are left out of the count,
+and the tests check their results instead.
+
 | Capability | Test | Checked against |
 |---|---|---|
 | Parameters of the hyperelastic models | `test_hyperelastic_material_parameters` | closed forms of mu0, k, E |
