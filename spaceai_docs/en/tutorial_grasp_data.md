@@ -119,3 +119,21 @@ scene = gs.Scene(
 Under the SAP coupler, the friction coefficient of a contact with the ground is the `friction_mu` of the FEM material,
 and the ground counts as a rigid geom for the sensor. The validation page compares both couplers with the Hertz
 solution of a sphere pressed into a block.
+
+## 6. Soft food as a MPM entity
+
+Under the legacy coupler, the same sensor reads the particles of a MPM entity, for a soft body such as tofu, or dough
+that keeps the dents of the fingers:
+
+```python
+tofu = scene.add_entity(
+    morph=gs.morphs.Box(size=(0.04, 0.04, 0.04), pos=(0.65, 0.0, 0.02)),
+    material=gs.materials.MPM.Elastic(E=3e4, nu=0.3, rho=1050.0),
+)
+contact = scene.add_sensor(gs.sensors.DeformableContact(entity_idx=tofu.idx))
+```
+
+`contact.read()` returns the same four tensors, one value per particle. The forces on the particles sum to the force
+the fingers exert on the body, and the pressure is the normal stress of each particle in contact. The force on a single
+particle depends on the grid of the MPM solver, so sum it over a region rather than read it alone. The example
+`examples/sensors/mpm_contact_franka.py` lifts a block of tofu or dough with a Franka arm.

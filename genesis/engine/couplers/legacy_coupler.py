@@ -1,4 +1,5 @@
-# Modified by SpaceAI (2026): recorded the FEM-rigid contacts per vertex, and made their reaction conserve momentum.
+# Modified by SpaceAI (2026): recorded the FEM-rigid and MPM-rigid contacts per vertex and particle, and made the
+# reaction of the FEM-rigid contacts conserve momentum.
 import math
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, NamedTuple
@@ -17,6 +18,9 @@ from genesis.engine.boundaries import func_impose_cube_boundary
 from genesis.engine.solvers.base_solver import CheckpointMixin, ErrnoMixin, SimulatorState
 from genesis.engine.solvers.fem_solver import SURFACES, VERTICES, FEMInfo, FEMState
 from genesis.engine.solvers.mpm_solver import (
+    GRID_X,
+    GRID_Y,
+    GRID_Z,
     MPMInfo,
     MPMState,
     func_point_vel_after_collision_with_rigid_geom,
@@ -85,6 +89,7 @@ RIGID_PBD = "rigid_pbd"
 FEM_VERTICES = Size("fem_vertices")
 # The arrays of the contacts of the rigid geoms with the FEM vertices, which a scene without their coupling leaves out
 RIGID_FEM = "rigid_fem"
+MPM_PARTICLES = Size("mpm_particles")
 
 
 # The segments of the surfaces of the FEM entities and of the rigid geoms, which a scene without their coupling with
@@ -107,15 +112,66 @@ RIGID_GEOMS = Size("rigid_geoms")
 QUAD_POINTS = Size("quad_points")
 
 
-class FEMVertsContact(NamedTuple):
-    """The contact of the vertices of the FEM solver with the rigid geoms (see 'LegacyCoupler.get_fem_verts_contact')."""
+class PointsContact(NamedTuple):
+    """
+    The contact of the points of a deformable solver with the rigid geoms, averaged over the latest step.
+
+    The points are the FEM vertices (see 'LegacyCoupler.get_fem_verts_contact') or the MPM particles (see
+    'LegacyCoupler.get_mpm_particles_contact'). A point out of contact reads 0 everywhere.
+    """
 
     force: torch.Tensor
-    """The force the rigid geoms exert on each vertex, in N in the world frame."""
+    """The force the rigid geoms exert on each point, in N in the world frame."""
     normal_force: torch.Tensor
     """The part of the force along the normals of the geoms, in N."""
+    normal: torch.Tensor
+    """The mean normal of the geoms at each point weighted by their normal forces, a unit vector out of the geoms."""
     slip_ratio: torch.Tensor
     """The tangential force over the largest one the friction of the geoms bears, from 0 to 1."""
+
+
+def points_contact_from_impulses(
+    impulse: torch.Tensor,
+    normal_impulse: torch.Tensor,
+    tangent_impulse: torch.Tensor,
+    friction_bound: torch.Tensor,
+    dt: float,
+    is_batched: bool,
+) -> PointsContact:
+    """
+    Return the contact of some points from the momentum the rigid geoms gave them over a step.
+
+    A frictionless contact slides under any tangential load, so it reads a slip ratio of 1.
+
+    Parameters
+    ----------
+    impulse : torch.Tensor, shape (B, N, 3)
+        The momentum the geoms gave each point over the step, in the world frame.
+    normal_impulse : torch.Tensor, shape (B, N)
+        Its part along the normals of the geoms.
+    tangent_impulse : torch.Tensor, shape (B, N, 3)
+        Its part across the normals of the geoms.
+    friction_bound : torch.Tensor, shape (B, N)
+        The tangential momentum the friction of the geoms can take from each point over the step.
+    dt : float
+        The duration of the step.
+    is_batched : bool
+        Whether the scene has parallel environments. Otherwise the environment dimension is dropped.
+    """
+    force = impulse / dt
+    normal_force = normal_impulse / dt
+    normal_vec = impulse - tangent_impulse
+    normal = normal_vec / torch.linalg.norm(normal_vec, dim=-1, keepdim=True).clamp(min=gs.EPS)
+    tangent_force = torch.linalg.norm(tangent_impulse, dim=-1) / dt
+    friction_force = friction_bound / dt
+    slip_ratio = torch.where(
+        friction_force > gs.EPS,
+        (tangent_force / friction_force.clamp(min=gs.EPS)).clamp(max=1.0),
+        torch.where(normal_force > gs.EPS, 1.0, 0.0),
+    )
+    if not is_batched:
+        force, normal_force, normal, slip_ratio = force[0], normal_force[0], normal[0], slip_ratio[0]
+    return PointsContact(force, normal_force, normal, slip_ratio)
 
 
 class SPHSegments(Data, kind=DataKind.SCRATCH, shape=(PARTICLES, ENVS)):
@@ -226,6 +282,29 @@ class SPHBoundaries(Data, kind=DataKind.SCRATCH):
     fixed_envs_n_geoms: qd.Tensor = field(int, shape=(ENVS,), labels=FIXED_SPH)
 
 
+class MPMContact(Data, kind=DataKind.SCRATCH):
+    """
+    The contacts of the rigid geoms with the particles of the MPM solver, which the sensor 'DeformableContact' opts in.
+
+    Each substep, every cell of the MPM grid holding mass records the momentum the rigid geoms give it in
+    `cells_impulse`, its parts along and across their normals in `cells_normal_impulse` and `cells_tangent_impulse`, and
+    the tangential momentum their friction can take from it in `cells_friction_bound`. Each particle then takes from
+    every cell of its stencil the share of it that the particle gave the cell in mass, and adds it to the `particles_*`
+    arrays, which the first substep of a step zeroes. The shares of a cell sum to one over the particles, so that the
+    particles take the momentum the rigid links lose. The cells holding no mass keep stale values, which no particle
+    reads.
+    """
+
+    cells_impulse: qd.Tensor = field((float, 3), shape=(GRID_X, GRID_Y, GRID_Z, ENVS))
+    cells_normal_impulse: qd.Tensor = field(float, shape=(GRID_X, GRID_Y, GRID_Z, ENVS))
+    cells_tangent_impulse: qd.Tensor = field((float, 3), shape=(GRID_X, GRID_Y, GRID_Z, ENVS))
+    cells_friction_bound: qd.Tensor = field(float, shape=(GRID_X, GRID_Y, GRID_Z, ENVS))
+    particles_impulse: qd.Tensor = field((float, 3), shape=(MPM_PARTICLES, ENVS))
+    particles_normal_impulse: qd.Tensor = field(float, shape=(MPM_PARTICLES, ENVS))
+    particles_tangent_impulse: qd.Tensor = field((float, 3), shape=(MPM_PARTICLES, ENVS))
+    particles_friction_bound: qd.Tensor = field(float, shape=(MPM_PARTICLES, ENVS))
+
+
 class LegacyCouplerState(Data, kind=DataKind.STATE):
     """
     Runtime state of the legacy coupler.
@@ -256,6 +335,7 @@ class LegacyCouplerState(Data, kind=DataKind.STATE):
     fem_contact_friction_bound: qd.Tensor = field(
         float, shape=(FEM_VERTICES, ENVS), kind=DataKind.SCRATCH, labels=RIGID_FEM
     )
+    mpm_contact: MPMContact = field(opt_in=True)
 
 
 class LegacyCouplerInfo(Data, kind=DataKind.CONSTANT):
@@ -296,6 +376,8 @@ class LegacyCouplerConfig(Config):
     has_mpm_pbd: bool
     has_fem_mpm: bool
     has_fem_sph: bool
+    # Whether the MPM grid cells and the MPM particles record their contacts with the rigid geoms (see MPMContact)
+    has_mpm_contact: bool
     # Whether the rigid links hold their info per environment (see 'RigidOptions.batch_links_info')
     is_links_info_batched: bool
     # Whether the SPH liquid sums its forces on the rigid links exactly (see 'cfrc_external_sums' in LinksState)
@@ -482,16 +564,23 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             has_mpm_pbd=has_mpm_pbd,
             has_fem_mpm=self.fem_solver.is_active and self.mpm_solver.is_active and self.options.fem_mpm,
             has_fem_sph=self.has_fem_sph,
+            has_mpm_contact=has_rigid_mpm and is_opted_in(LegacyCouplerState.mpm_contact),
             is_links_info_batched=self.rigid_solver.rigid_config.batch_links_info,
             is_external_wrench_exact=has_rigid_sph and is_opted_in(RigidData.dyn_state.links.cfrc_external_sums),
             enable_cooperative_particles=0 < self.sph_solver.n_particles * self.n_envs_ <= get_gpu_core_count(),
             enable_cooperative_segments=0 < n_segments * self.n_envs_ <= get_gpu_core_count(),
         )
 
+        # The grid of an inactive MPM solver is sized all the same, the arrays of its contacts being opted out then
+        mpm_grid_x, mpm_grid_y, mpm_grid_z = self.mpm_solver.grid_res.tolist()
         self.legacy_coupler_state = LegacyCouplerState(
             sizes=dict(
                 pbd_particles=self.pbd_solver.n_particles,
                 fem_vertices=self.fem_solver.n_vertices,
+                mpm_particles=self.mpm_solver.n_particles,
+                grid_x=mpm_grid_x,
+                grid_y=mpm_grid_y,
+                grid_z=mpm_grid_z,
                 envs=self.n_envs_,
             ),
             env_first=False,
@@ -1061,6 +1150,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.pbd_solver.pbd_state,
                 self.rigid_solver.dyn_state.geoms,
                 self.rigid_solver.dyn_state.links,
+                self.legacy_coupler_state,
                 self.mpm_solver.mpm_info,
                 self.sph_solver.sph_info,
                 self.pbd_solver.pbd_info,
@@ -1074,6 +1164,16 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.mpm_solver.force_fields,
                 is_backward=False,
             )
+            # The particles take the contacts of the cells before their advection moves them off the stencils they
+            # gave the cells their mass with
+            if self.legacy_coupler_config.has_mpm_contact:
+                kernel_mpm_particles_contact(
+                    self.mpm_solver.mpm_state,
+                    self.legacy_coupler_state,
+                    self.mpm_solver.mpm_info,
+                    self.rigid_solver.rigid_info,
+                    is_step_start=self.sim.cur_substep_global % self.sim.substeps == 0,
+                )
 
         # SPH <-> FEM and Rigid, ahead of the FEM vertices taking their share
         if (
@@ -1137,40 +1237,61 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 is_step_start,
             )
 
-    def get_fem_verts_contact(self) -> FEMVertsContact:
+    def get_fem_verts_contact(self) -> PointsContact:
         """
         Get the contact of every vertex of the FEM solver with the rigid geoms, averaged over the latest step.
 
-        The forces are those the rigid geoms exert on the vertices, in N in the world frame. A vertex out of contact, an
-        interior vertex included, reads 0 everywhere, and so does every vertex of a scene without coupled rigid geoms.
+        A vertex out of contact, an interior vertex included, reads 0 everywhere, and so does every vertex of a scene
+        without coupled rigid geoms.
 
         Returns
         -------
-        contact : FEMVertsContact
-            The force on each vertex, shape ([M,] V, 3), its part along the normals of the geoms, shape ([M,] V), and the
-            slip ratio of the vertex, shape ([M,] V), the tangential force over the largest one the friction of the geoms
-            bears, from 0 for a vertex sticking without tangential load to 1 for a vertex sliding. A frictionless contact
-            slides under any tangential load, so it reads 1.
+        contact : PointsContact
+            The contact of each vertex, shapes ([M,] V, 3) for the vectors and ([M,] V) for the scalars.
         """
         n_envs, n_verts = self.n_envs_, self.fem_solver.n_vertices
         if not self.legacy_coupler_config.has_rigid_fem:
-            force = torch.zeros((n_envs, n_verts, 3), dtype=gs.tc_float, device=gs.device)
-            normal_force = slip_ratio = torch.zeros((n_envs, n_verts), dtype=gs.tc_float, device=gs.device)
+            impulse = tangent_impulse = torch.zeros((n_envs, n_verts, 3), dtype=gs.tc_float, device=gs.device)
+            normal_impulse = friction_bound = torch.zeros((n_envs, n_verts), dtype=gs.tc_float, device=gs.device)
         else:
-            dt = self.sim.dt
-            force = qd_to_torch(self.legacy_coupler_state.fem_contact_impulse, transpose=True) / dt
-            normal_force = qd_to_torch(self.legacy_coupler_state.fem_contact_normal_impulse, transpose=True) / dt
+            impulse = qd_to_torch(self.legacy_coupler_state.fem_contact_impulse, transpose=True)
+            normal_impulse = qd_to_torch(self.legacy_coupler_state.fem_contact_normal_impulse, transpose=True)
             tangent_impulse = qd_to_torch(self.legacy_coupler_state.fem_contact_tangent_impulse, transpose=True)
-            tangent_force = torch.linalg.norm(tangent_impulse, dim=-1) / dt
-            friction_bound = qd_to_torch(self.legacy_coupler_state.fem_contact_friction_bound, transpose=True) / dt
-            slip_ratio = torch.where(
-                friction_bound > gs.EPS,
-                tangent_force / friction_bound.clamp(min=gs.EPS),
-                torch.where(normal_force > gs.EPS, 1.0, 0.0),
-            )
-        if self.sim.n_envs == 0:
-            force, normal_force, slip_ratio = force[0], normal_force[0], slip_ratio[0]
-        return FEMVertsContact(force, normal_force, slip_ratio)
+            friction_bound = qd_to_torch(self.legacy_coupler_state.fem_contact_friction_bound, transpose=True)
+        is_batched = self.sim.n_envs > 0
+        return points_contact_from_impulses(
+            impulse, normal_impulse, tangent_impulse, friction_bound, self.sim.dt, is_batched
+        )
+
+    def get_mpm_particles_contact(self) -> PointsContact:
+        """
+        Get the contact of every particle of the MPM solver with the rigid geoms, averaged over the latest step.
+
+        The contact of a cell of the MPM grid with the rigid geoms goes to the particles in proportion to the mass each
+        gave the cell, so that the forces on the particles of an entity sum to the force the entity exerts on the geoms.
+        The particles near the surface in contact share it, over a layer about one cell of the grid deep. An inactive
+        particle reads 0 everywhere, and so does every particle of a scene without coupled rigid geoms or without a
+        sensor 'DeformableContact' on an MPM entity, which turns the recording on.
+
+        Returns
+        -------
+        contact : PointsContact
+            The contact of each particle, shapes ([M,] N, 3) for the vectors and ([M,] N) for the scalars.
+        """
+        n_envs, n_particles = self.n_envs_, self.mpm_solver.n_particles
+        if not self.legacy_coupler_config.has_mpm_contact:
+            impulse = tangent_impulse = torch.zeros((n_envs, n_particles, 3), dtype=gs.tc_float, device=gs.device)
+            normal_impulse = friction_bound = torch.zeros((n_envs, n_particles), dtype=gs.tc_float, device=gs.device)
+        else:
+            mpm_contact = self.legacy_coupler_state.mpm_contact
+            impulse = qd_to_torch(mpm_contact.particles_impulse, transpose=True)
+            normal_impulse = qd_to_torch(mpm_contact.particles_normal_impulse, transpose=True)
+            tangent_impulse = qd_to_torch(mpm_contact.particles_tangent_impulse, transpose=True)
+            friction_bound = qd_to_torch(mpm_contact.particles_friction_bound, transpose=True)
+        is_batched = self.sim.n_envs > 0
+        return points_contact_from_impulses(
+            impulse, normal_impulse, tangent_impulse, friction_bound, self.sim.dt, is_batched
+        )
 
     @property
     def is_differentiable(self) -> bool:
@@ -1267,8 +1388,14 @@ def func_point_vel_after_collisions_with_rigid_geoms(
     Return the velocity of a cell of the MPM grid of the given mass once it collided with every rigid geom that couples.
 
     The momentum change of each collision pushes the link of the geom (see func_add_external_wrench), exactly with
-    `is_deterministic` (see MPMConfig), except in the variant autodiff reverses (`is_backward`).
+    `is_deterministic` (see MPMConfig), except in the variant autodiff reverses (`is_backward`). The momentum the cell
+    gains over all the collisions, its parts along and across the normals of the geoms, and the tangential momentum the
+    friction of the geoms can take from it, follow the velocity.
     """
+    impulse = qd.Vector.zero(gs.qd_float, 3)
+    normal_impulse = gs.qd_float(0.0)
+    tangent_impulse = qd.Vector.zero(gs.qd_float, 3)
+    friction_bound = gs.qd_float(0.0)
     for i_g in range(geoms_info.needs_coup.shape[0]):
         if geoms_info.needs_coup[i_g]:
             _, influence, normal_rigid = func_rigid_geom_influence(
@@ -1288,6 +1415,16 @@ def func_point_vel_after_collisions_with_rigid_geoms(
                     i_g, i_b, pos_world, vel, mass, normal_rigid, influence, links_state, geoms_info, rigid_info
                 )
                 if is_colliding:
+                    # The normal momentum of a collision is (1 + restitution) times the one the cell brings, of which
+                    # the friction takes at most its coefficient (see func_point_vel_after_collision_with_rigid_geom)
+                    contact_mv = -force * rigid_info.substep_dt[None]
+                    normal_mv = contact_mv.dot(normal_rigid)
+                    impulse = impulse + contact_mv
+                    normal_impulse = normal_impulse + normal_mv
+                    tangent_impulse = tangent_impulse + contact_mv - normal_mv * normal_rigid
+                    friction_bound = friction_bound + (
+                        geoms_info.coup_friction[i_g] * normal_mv / (1.0 + geoms_info.coup_restitution[i_g])
+                    )
                     func_add_external_wrench(
                         geoms_info.link_idx[i_g],
                         i_b,
@@ -1297,7 +1434,7 @@ def func_point_vel_after_collisions_with_rigid_geoms(
                         links_state=links_state,
                         is_exact=mpm_config.is_deterministic and not is_backward,
                     )
-    return vel
+    return vel, impulse, normal_impulse, tangent_impulse, friction_bound
 
 
 @qd.func
@@ -1351,6 +1488,7 @@ def kernel_mpm_grid_op(
     pbd_state: PBDState,
     geoms_state: GeomsState,
     links_state: LinksState,
+    legacy_coupler_state: LegacyCouplerState,
     mpm_info: MPMInfo,
     sph_info: SPHInfo,
     pbd_info: PBDInfo,
@@ -1388,23 +1526,30 @@ def kernel_mpm_grid_op(
 
             #################### MPM <-> Rigid ####################
             if qd.static(legacy_coupler_config.has_rigid_mpm):
-                vel_mpm = func_point_vel_after_collisions_with_rigid_geoms(
-                    i_b,
-                    pos,
-                    vel_mpm,
-                    mass_mpm,
-                    mpm_state,
-                    geoms_state,
-                    links_state,
-                    mpm_info,
-                    geoms_info,
-                    rigid_info,
-                    sdf_info,
-                    legacy_coupler_info,
-                    mpm_config,
-                    collider_config,
-                    is_backward,
+                vel_mpm, impulse, normal_impulse, tangent_impulse, friction_bound = (
+                    func_point_vel_after_collisions_with_rigid_geoms(
+                        i_b,
+                        pos,
+                        vel_mpm,
+                        mass_mpm,
+                        mpm_state,
+                        geoms_state,
+                        links_state,
+                        mpm_info,
+                        geoms_info,
+                        rigid_info,
+                        sdf_info,
+                        legacy_coupler_info,
+                        mpm_config,
+                        collider_config,
+                        is_backward,
+                    )
                 )
+                if qd.static(legacy_coupler_config.has_mpm_contact and not is_backward):
+                    legacy_coupler_state.mpm_contact.cells_impulse[i_x, i_y, i_z, i_b] = impulse
+                    legacy_coupler_state.mpm_contact.cells_normal_impulse[i_x, i_y, i_z, i_b] = normal_impulse
+                    legacy_coupler_state.mpm_contact.cells_tangent_impulse[i_x, i_y, i_z, i_b] = tangent_impulse
+                    legacy_coupler_state.mpm_contact.cells_friction_bound[i_x, i_y, i_z, i_b] = friction_bound
 
             #################### MPM <-> SPH, PBD ####################
             # Of the PBD particles, the free ones alone take momentum
@@ -1441,6 +1586,53 @@ def kernel_mpm_grid_op(
             #################### MPM boundary ####################
             _, vel_mpm = func_impose_cube_boundary(pos, vel_mpm, mpm_info.boundary)
             mpm_state.grid.vel_out[i_x, i_y, i_z, i_b] = vel_mpm
+
+
+@qd.kernel(fastcache=True)
+def kernel_mpm_particles_contact(
+    mpm_state: MPMState,
+    legacy_coupler_state: LegacyCouplerState,
+    mpm_info: MPMInfo,
+    rigid_info: RigidInfo,
+    is_step_start: bool,
+):
+    """Add to each active MPM particle its share of the contacts of the cells of its stencil (see MPMContact)."""
+    for i_p, i_b in qd.ndrange(*mpm_state.particles.pos.shape, axes=qd.static(eoa(mpm_state.particles.pos))):
+        impulse = qd.Vector.zero(gs.qd_float, 3)
+        normal_impulse = gs.qd_float(0.0)
+        tangent_impulse = qd.Vector.zero(gs.qd_float, 3)
+        friction_bound = gs.qd_float(0.0)
+        if not is_step_start:
+            impulse = legacy_coupler_state.mpm_contact.particles_impulse[i_p, i_b]
+            normal_impulse = legacy_coupler_state.mpm_contact.particles_normal_impulse[i_p, i_b]
+            tangent_impulse = legacy_coupler_state.mpm_contact.particles_tangent_impulse[i_p, i_b]
+            friction_bound = legacy_coupler_state.mpm_contact.particles_friction_bound[i_p, i_b]
+        if mpm_state.particles.is_active[i_p, i_b]:
+            # The weights and the mass of the transfer to the grid, so that the shares of a cell sum to one
+            base, fx, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
+            mass = mpm_info.particles.mass[i_p]
+            for offset in qd.static(qd.grouped(qd.ndrange(3, 3, 3))):
+                cell = base - mpm_info.grid_offset[None] + offset
+                mass_cell = mpm_state.grid.mass[cell[0], cell[1], cell[2], i_b]
+                if mass_cell > rigid_info.EPS[None]:
+                    weight = gs.qd_float(1.0)
+                    for d in qd.static(range(3)):
+                        weight *= w[offset[d], d]
+                    share = weight * mass / mass_cell
+                    impulse += share * legacy_coupler_state.mpm_contact.cells_impulse[cell[0], cell[1], cell[2], i_b]
+                    normal_impulse += (
+                        share * legacy_coupler_state.mpm_contact.cells_normal_impulse[cell[0], cell[1], cell[2], i_b]
+                    )
+                    tangent_impulse += (
+                        share * legacy_coupler_state.mpm_contact.cells_tangent_impulse[cell[0], cell[1], cell[2], i_b]
+                    )
+                    friction_bound += (
+                        share * legacy_coupler_state.mpm_contact.cells_friction_bound[cell[0], cell[1], cell[2], i_b]
+                    )
+        legacy_coupler_state.mpm_contact.particles_impulse[i_p, i_b] = impulse
+        legacy_coupler_state.mpm_contact.particles_normal_impulse[i_p, i_b] = normal_impulse
+        legacy_coupler_state.mpm_contact.particles_tangent_impulse[i_p, i_b] = tangent_impulse
+        legacy_coupler_state.mpm_contact.particles_friction_bound[i_p, i_b] = friction_bound
 
 
 @qd.kernel(fastcache=True)

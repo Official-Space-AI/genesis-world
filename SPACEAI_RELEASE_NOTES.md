@@ -1,5 +1,61 @@
 # SpaceAI fork of Genesis: release notes
 
+## Unreleased
+
+### New features
+
+* `gs.sensors.DeformableContact(entity_idx=...)` senses the particles of a MPM entity too, under the legacy coupler,
+  for soft bodies such as tofu or dough. Its reading holds, per particle in the order of the particles of the entity,
+  the same four quantities as for a FEM vertex:
+  * `force`: the force the rigid geoms exert on the particle, in N, in the world frame, averaged over the step;
+  * `normal_force`: its part along the normals of the geoms, in N;
+  * `pressure`: the normal stress of the particle along the normal of the contact, in Pa, from its Cauchy stress;
+  * `slip_ratio`: the tangential force over the largest one the friction of the geoms bears, from 0 to 1.
+
+  The legacy coupler records, for each cell of the MPM grid, the momentum the rigid geoms give it in each substep, and
+  splits it among the particles of the cell in proportion to the mass each of them brings to the cell. The forces on
+  the particles of an entity then sum exactly to the momentum the geoms give it, and each of them follows the Coulomb
+  law of the cell. `LegacyCoupler.get_mpm_particles_contact` returns the force, the normal force, the normal and the
+  slip ratio of every MPM particle. A scene records these quantities only when a sensor senses a MPM entity.
+* `LegacyCoupler.get_fem_verts_contact` and `SAPCoupler.get_fem_verts_contact` return a `PointsContact`, which adds the
+  mean normal of the geoms at each vertex to the force, the normal force and the slip ratio. Code that unpacked their
+  result into three values unpacks four.
+* The slip ratio of a FEM vertex under the legacy coupler is clamped to 1, as under the SAP coupler and as documented.
+
+### Limitations
+
+* The force on one MPM particle depends on the grid: the particles within about one cell of the surface in contact
+  share the force, while their sum and the friction law hold on any grid. The pressure follows the stress of the
+  material, and so depends on the grid as much as the MPM solution does.
+* The MPM contacts are recorded under the legacy coupler with `enable_CPIC=False`. The SAP and IPC couplers, and the
+  contacts with SPH and PBD, are left for a later release.
+* Sensing a MPM entity stores four quantities for every cell of the MPM grid in every environment, and computes the
+  stress of the sensed particles at every step.
+
+### Examples
+
+* `examples/sensors/mpm_contact_franka.py`: a Franka arm squeezes a block of tofu (`--material tofu`, elastic) or of
+  dough (`--material dough`, elasto-plastic with a von Mises yield stress) with 1 N on each finger and lifts it, then
+  prints the grip force, the vertical contact force against the weight of the block, the largest pressure and the
+  largest slip ratio.
+
+### Modified files
+
+* `genesis/engine/couplers/legacy_coupler.py`
+* `genesis/engine/couplers/sap_coupler.py`
+* `genesis/engine/sensors/deformable_contact.py`
+* `genesis/options/sensors/options.py`
+* `examples/sensors/mpm_contact_franka.py` (new)
+* `tests/sensors/test_contact.py`
+
+### Tests
+
+* `test_deformable_particles_force`: a MPM block bouncing on the ground, with and without parallel environments. At
+  every step, the change of the momentum of its particles equals the step times the sum of the sensed forces and of
+  gravity, the particles in contact lie within the stencil of the cells in contact, and the particles out of contact
+  read 0. Over the run, the mean normal stress of the base matches the normal force over the area of the base. Sliding,
+  every loaded particle takes the Coulomb friction of the ground against the motion, at a slip ratio of 1.
+
 ## v1.0.0-spaceai
 
 This fork adds to Genesis the components that generate grasp data of deformable objects with their physical ground

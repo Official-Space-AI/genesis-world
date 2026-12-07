@@ -95,7 +95,7 @@ from genesis.utils.misc import (
     tensor_to_array,
 )
 
-from .legacy_coupler import FEMVertsContact
+from .legacy_coupler import PointsContact, points_contact_from_impulses
 
 if TYPE_CHECKING:
     from genesis.engine.simulator import Simulator
@@ -2001,42 +2001,34 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 is_step_start=self.sim.cur_substep_global % self.sim.substeps == 0,
             )
 
-    def get_fem_verts_contact(self) -> FEMVertsContact:
+    def get_fem_verts_contact(self) -> PointsContact:
         """
         Get the contact of every vertex of the FEM solver with the rigid geoms and the floor, averaged over the latest
         step.
 
-        The forces are those the rigid geoms and the floor exert on the vertices, in N in the world frame. A contact at
-        a point inside a surface element acts on the surface vertices of the element, in proportion to their weights in
-        the point. A vertex out of contact, an interior vertex included, reads 0 everywhere.
+        The floor counts as a rigid geom. A contact at a point inside a surface element acts on the surface vertices of
+        the element, in proportion to their weights in the point. A vertex out of contact, an interior vertex included,
+        reads 0 everywhere.
 
         Returns
         -------
-        contact : FEMVertsContact
-            The force on each vertex, shape ([M,] V, 3), its part along the normals of the contacts, shape ([M,] V), and
-            the slip ratio of the vertex, shape ([M,] V), the tangential force over the largest one the friction of the
-            contacts bears, from 0 for a vertex sticking without tangential load to 1 for a vertex sliding. A
-            frictionless contact slides under any tangential load, so it reads 1.
+        contact : PointsContact
+            The contact of each vertex, shapes ([M,] V, 3) for the vectors and ([M,] V) for the scalars.
         """
         n_envs, n_verts = self.n_envs_, self.fem_solver.n_vertices
         if not self.handlers.fem_rigid_contacts:
-            force = torch.zeros((n_envs, n_verts, 3), dtype=gs.tc_float, device=gs.device)
-            normal_force = slip_ratio = torch.zeros((n_envs, n_verts), dtype=gs.tc_float, device=gs.device)
+            impulse = tangent_impulse = torch.zeros((n_envs, n_verts, 3), dtype=gs.tc_float, device=gs.device)
+            normal_impulse = friction_bound = torch.zeros((n_envs, n_verts), dtype=gs.tc_float, device=gs.device)
         else:
-            dt = self.sim.dt
             contact = self.sap_state.fem_contact
-            force = qd_to_torch(contact.impulse, transpose=True) / dt
-            normal_force = qd_to_torch(contact.normal_impulse, transpose=True) / dt
-            tangent_force = torch.linalg.norm(qd_to_torch(contact.tangent_impulse, transpose=True), dim=-1) / dt
-            friction_bound = qd_to_torch(contact.friction_bound, transpose=True) / dt
-            slip_ratio = torch.where(
-                friction_bound > gs.EPS,
-                (tangent_force / friction_bound.clamp(min=gs.EPS)).clamp(max=1.0),
-                torch.where(normal_force > gs.EPS, 1.0, 0.0),
-            )
-        if self.sim.n_envs == 0:
-            force, normal_force, slip_ratio = force[0], normal_force[0], slip_ratio[0]
-        return FEMVertsContact(force, normal_force, slip_ratio)
+            impulse = qd_to_torch(contact.impulse, transpose=True)
+            normal_impulse = qd_to_torch(contact.normal_impulse, transpose=True)
+            tangent_impulse = qd_to_torch(contact.tangent_impulse, transpose=True)
+            friction_bound = qd_to_torch(contact.friction_bound, transpose=True)
+        is_batched = self.sim.n_envs > 0
+        return points_contact_from_impulses(
+            impulse, normal_impulse, tangent_impulse, friction_bound, self.sim.dt, is_batched
+        )
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- Properties -------------------------------------

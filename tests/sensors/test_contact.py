@@ -364,3 +364,88 @@ def test_deformable_vertices_force(coupler, n_envs, show_viewer):
     friction_coef = box.material.friction_mu if is_sap else ground.material.coup_friction
     assert_allclose(force[..., 0] * is_in_base, -friction_coef * normal_force * is_in_base, atol=atol_friction)
     assert_allclose(slip_ratio[is_in_base], 1.0, tol=tol_slip_ratio)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
+def test_deformable_particles_force(n_envs, show_viewer):
+    BOX_SIZE = 0.1
+    RHO = 1000.0
+    GRAVITY = 9.81
+    VEL_X = 1.0
+    WEIGHT = RHO * BOX_SIZE**3 * GRAVITY
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=2e-3,
+            substeps=10,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        mpm_options=gs.options.MPMOptions(
+            lower_bound=(-0.3, -0.3, -0.05),
+            upper_bound=(0.3, 0.3, 0.2),
+            grid_density=64,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.4, -0.4, 0.3),
+            camera_lookat=(0.0, 0.0, 0.05),
+        ),
+        show_viewer=show_viewer,
+    )
+    ground = scene.add_entity(
+        morph=gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(0.0, 0.0, 0.5 * BOX_SIZE),
+        ),
+        material=gs.materials.MPM.Elastic(
+            E=1e5,
+            nu=0.3,
+            rho=RHO,
+        ),
+    )
+    sensor = scene.add_sensor(
+        gs.sensors.DeformableContact(
+            entity_idx=box.idx,
+        )
+    )
+    scene.build(n_envs=n_envs)
+
+    dx = scene.sim.mpm_solver.dx
+    mass = box.get_mass()[..., None]
+    gravity_force = mass * torch.tensor([0.0, 0.0, -GRAVITY], dtype=gs.tc_float, device=gs.device)
+    atol_momentum = (2e-15 if gs.EPS < 1e-10 else 2e-6) * scene.sim.dt * WEIGHT
+
+    # The box bounces on the ground, undamped. Over every step, the forces on its particles are those that change its
+    # momentum besides gravity, and the particles within the stencil of the cells in contact, one and a half cells deep
+    # from the lowest particle, share them. The base carries the mean contact force over its area, at the normal stress
+    # of its particles.
+    pressure_base_sum = normal_force_sum = 0.0
+    for _ in range(100):
+        vel_prev = box.get_particles_vel()
+        scene.step()
+        force, normal_force, pressure, slip_ratio = sensor.read()
+        momentum_change = mass / box.n_particles * (box.get_particles_vel() - vel_prev).sum(dim=-2)
+        momentum_change_expected = scene.sim.dt * (force.sum(dim=-2) + gravity_force)
+        assert_allclose(momentum_change, momentum_change_expected, atol=atol_momentum)
+        pos_z = box.get_particles_pos()[..., 2]
+        pos_z_min = pos_z.min(dim=-1, keepdim=True).values
+        is_in_contact = normal_force > 0.0
+        assert (pos_z[is_in_contact] - pos_z_min.expand_as(pos_z)[is_in_contact] < 1.5 * dx).all()
+        assert_equal(force[~is_in_contact], 0.0)
+        assert_equal(pressure[~is_in_contact], 0.0)
+        is_base = pos_z < pos_z_min + 0.25 * dx
+        pressure_base_sum = pressure_base_sum + (pressure * is_base).sum(dim=-1) / is_base.sum(dim=-1)
+        normal_force_sum = normal_force_sum + normal_force.sum(dim=-1)
+    assert_allclose(pressure_base_sum, normal_force_sum / BOX_SIZE**2, tol=2e-1)
+
+    # Sliding, the particles in contact take the Coulomb friction of the ground, against the motion
+    box.set_velocity((VEL_X, 0.0, 0.0))
+    scene.step()
+    force, normal_force, _, slip_ratio = sensor.read()
+    is_loaded = normal_force > 1e-6 * WEIGHT
+    friction_coef = ground.material.coup_friction
+    assert_allclose(force[..., 0] * is_loaded, -friction_coef * normal_force * is_loaded, atol=2e-8 * WEIGHT)
+    assert_allclose(slip_ratio[is_loaded], 1.0, tol=5e-5)

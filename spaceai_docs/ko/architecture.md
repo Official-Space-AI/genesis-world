@@ -20,7 +20,8 @@
 1. 재료가 엔티티의 구성방정식을 정하고, 솔버가 그것으로 꼭짓점 위치를 진행시킵니다.
 2. coupler가 서브스텝마다 FEM 엔티티와 강체 geom의 접촉을 풀고, 각 접촉이 꼭짓점에 준 운동량을 꼭짓점별로 기록합니다.
 3. getter는 언제든 현재 위치에서 응력과 변형 기울기를 계산합니다.
-4. `DeformableContact` 센서는 한 스텝의 운동량을 꼭짓점별 힘, 수직력, 압력, 미끄럼 비율로 바꿉니다.
+4. `DeformableContact` 센서는 한 스텝의 운동량을 FEM 꼭짓점별 또는 MPM 입자별 힘, 수직력, 압력, 미끄럼 비율로
+   바꿉니다.
 5. `GraspDataFile` 레코더는 배열 dict를 돌려주는 사용자 함수를 주기적으로 불러 HDF5에 시간축과 함께 쓰고, YAML 파일에
    그 내용을 적습니다.
 
@@ -61,6 +62,10 @@ legacy coupler는 FEM 꼭짓점이 얻은 운동량의 반대를 강체 링크�
 `genesis/engine/sensors/deformable_contact.py`는 장면의 coupler에서 `get_fem_verts_contact`를 읽어, FEM 엔티티 하나의
 꼭짓점마다 힘, 수직력, 압력, 미끄럼 비율을 돌려줍니다. 압력은 수직력을, 꼭짓점이 모두 접촉한 인접 표면 삼각형 넓이의
 1/3로 나눈 값입니다.
+
+MPM 엔티티는 legacy coupler의 `get_mpm_particles_contact`를 읽습니다. coupler는 강체 geom이 MPM 격자의 각 칸에 준
+운동량을 기록하고, 그 칸에 각 입자가 보탠 질량의 비율대로 입자들에 나눕니다. 그래서 입자에 걸린 힘의 합은 칸들이 받은
+운동량과 같습니다. 압력은 접촉 법선 방향의 입자 수직 응력입니다.
 
 ### GraspDataFile 레코더
 

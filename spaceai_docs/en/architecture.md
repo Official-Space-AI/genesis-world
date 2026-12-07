@@ -23,7 +23,7 @@ upstream Genesis v1.5.0.
    the momentum each contact gives.
 3. The getters compute the stress and the deformation gradient from the current positions, at any time.
 4. The `DeformableContact` sensor turns the momentum of the step into a force, a normal force, a pressure and a slip
-   ratio per vertex.
+   ratio per FEM vertex or MPM particle.
 5. The `GraspDataFile` recorder samples a user function returning a dict of arrays, writes it to HDF5 on a timeline and
    describes it in a YAML file.
 
@@ -65,6 +65,11 @@ object loads a rigid table or gripper with its full weight.
 `genesis/engine/sensors/deformable_contact.py` reads `get_fem_verts_contact` of the coupler of the scene and returns,
 for each vertex of one FEM entity, the force, the normal force, the pressure and the slip ratio. The pressure is the
 normal force over a third of the area of the incident surface triangles whose vertices are all in contact.
+
+For a MPM entity, it reads `get_mpm_particles_contact` of the legacy coupler instead. The coupler records the momentum
+the rigid geoms give each cell of the MPM grid, and splits it among the particles of the cell in proportion to the mass
+each brings to the cell, so that the forces on the particles sum to the momentum of the cells. The pressure is the
+normal stress of the particle along the normal of the contact.
 
 ### GraspDataFile recorder
 

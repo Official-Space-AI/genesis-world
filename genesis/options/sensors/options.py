@@ -408,40 +408,57 @@ class ContactForce(
 
 class DeformableContact(SimpleSensorOptions["DeformableContactSensor"]):
     """
-    Sensor that returns the contact of each vertex of a FEM entity with the rigid geoms, averaged over the step.
+    Sensor that returns the contact of each FEM vertex or MPM particle of an entity with the rigid geoms, averaged over
+    the step.
 
-    The reading holds, for each vertex of the entity in the order of its vertices, the force the rigid geoms exert on
-    the vertex in N in the world frame, its part along the normals of the geoms, the pressure it makes on the area of
-    the surface around the vertex in Pa, and the slip ratio, the tangential force over the largest one the friction of
-    the geoms can bear, from 0 for a vertex sticking without any tangential load to 1 for a vertex sliding. The
-    interior vertices and the vertices out of contact read 0.
+    The reading holds, for each vertex or particle of the entity in its order, the force the rigid geoms exert on it in
+    N in the world frame, its part along the normals of the geoms, the pressure of the contact in Pa, and the slip
+    ratio, the tangential force over the largest one the friction of the geoms can bear, from 0 for a point sticking
+    without any tangential load to 1 for a point sliding. The interior vertices and the points out of contact read 0.
 
-    The legacy coupler, the default one, and the SAP coupler record the contacts. The legacy coupler gets the total
-    force right, but its contacts stop the vertices at the surface of the geoms within a substep, so that the pressure
-    around each vertex depends on the substep and on the mesh. The SAP coupler resolves the contacts with the elasticity
-    of the entity, which gives the distribution of the pressure, at the cost of the implicit FEM solver and its linear
+    For a FEM entity, the pressure is the normal force over the area of the surface around the vertex. The legacy
+    coupler, the default one, and the SAP coupler record the contacts. The legacy coupler gets the total force right,
+    but its contacts stop the vertices at the surface of the geoms within a substep, so that the pressure around each
+    vertex depends on the substep and on the mesh. The SAP coupler resolves the contacts with the elasticity of the
+    entity, which gives the distribution of the pressure, at the cost of the implicit FEM solver and its linear
     materials. With the SAP coupler, the ground plane counts as a rigid geom.
+
+    For a MPM entity, under the legacy coupler, the forces on its particles sum to the force it exerts on the geoms, and
+    the particles within about one cell of the MPM grid of the surface in contact share it, so that the force on one
+    particle depends on the grid. The pressure is the normal stress of the particle along the normal of the contact,
+    which follows the material rather than the grid. Sensing a MPM entity costs memory for every cell of the MPM grid in
+    every environment, and the stress of its particles at every step.
 
     Parameters
     ----------
     entity_idx : int
-        The global index of the FEM entity whose vertices are sensed. Must be >= 0.
+        The global index of the FEM or MPM entity whose vertices or particles are sensed. Must be >= 0.
     """
 
     def _validate(self, sim: "Simulator"):
         from genesis.engine.couplers import LegacyCoupler
         from genesis.engine.couplers.sap_coupler import SAPCoupler
-        from genesis.engine.entities import FEMEntity
+        from genesis.engine.entities import FEMEntity, MPMEntity
 
         super()._validate(sim)
         if not 0 <= self.entity_idx < len(sim.entities):
             gs.raise_exception(f"{type(self).__name__} requires a valid entity_idx, got {self.entity_idx}.")
-        if not isinstance(sim.entities[self.entity_idx], FEMEntity):
-            gs.raise_exception(f"Entity at index {self.entity_idx} is not a FEMEntity.")
-        if not isinstance(sim.coupler, (LegacyCoupler, SAPCoupler)):
-            gs.raise_exception(
-                f"{type(self).__name__} requires the legacy or the SAP coupler, got {type(sim.coupler).__name__}."
-            )
+        entity = sim.entities[self.entity_idx]
+        if isinstance(entity, MPMEntity):
+            if not isinstance(sim.coupler, LegacyCoupler):
+                coupler_name = type(sim.coupler).__name__
+                gs.raise_exception(
+                    f"{type(self).__name__} of a MPMEntity requires the legacy coupler, got {coupler_name}."
+                )
+            if sim.mpm_solver.enable_CPIC:
+                gs.raise_exception(f"{type(self).__name__} of a MPMEntity requires 'enable_CPIC=False'.")
+        elif isinstance(entity, FEMEntity):
+            if not isinstance(sim.coupler, (LegacyCoupler, SAPCoupler)):
+                gs.raise_exception(
+                    f"{type(self).__name__} requires the legacy or the SAP coupler, got {type(sim.coupler).__name__}."
+                )
+        else:
+            gs.raise_exception(f"Entity at index {self.entity_idx} is neither a FEMEntity nor a MPMEntity.")
 
 
 class TemperatureProperties(NamedTuple):

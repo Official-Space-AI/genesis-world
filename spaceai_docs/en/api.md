@@ -32,6 +32,7 @@ The classes and functions the fork adds, with the docstrings of the code.
 .. autoclass:: genesis.engine.sensors.deformable_contact.DeformableContactReturnType
    :members:
 .. automethod:: genesis.engine.couplers.legacy_coupler.LegacyCoupler.get_fem_verts_contact
+.. automethod:: genesis.engine.couplers.legacy_coupler.LegacyCoupler.get_mpm_particles_contact
 .. automethod:: genesis.engine.couplers.sap_coupler.SAPCoupler.get_fem_verts_contact
 ```
 

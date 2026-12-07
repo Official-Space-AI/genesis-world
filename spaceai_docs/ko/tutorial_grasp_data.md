@@ -114,3 +114,20 @@ scene = gs.Scene(
 
 SAP coupler에서 바닥과의 접촉 마찰계수는 FEM 재료의 `friction_mu`이고, 센서는 바닥도 강체 geom으로 셉니다. 검증
 페이지에서 구를 블록에 눌렀을 때 두 coupler를 Hertz 해와 비교합니다.
+
+## 6. MPM 엔티티로 만든 부드러운 음식
+
+legacy coupler에서는 같은 센서가 MPM 엔티티의 입자를 읽습니다. 두부, 또는 손가락 자국이 남는 반죽 같은 부드러운
+물체에 씁니다.
+
+```python
+tofu = scene.add_entity(
+    morph=gs.morphs.Box(size=(0.04, 0.04, 0.04), pos=(0.65, 0.0, 0.02)),
+    material=gs.materials.MPM.Elastic(E=3e4, nu=0.3, rho=1050.0),
+)
+contact = scene.add_sensor(gs.sensors.DeformableContact(entity_idx=tofu.idx))
+```
+
+`contact.read()`는 같은 네 텐서를 입자마다 하나씩 돌려줍니다. 입자에 걸린 힘의 합은 손가락이 물체에 가한 힘과 같고,
+압력은 접촉한 각 입자의 수직 응력입니다. 입자 하나의 힘은 MPM 솔버의 격자에 따라 달라지므로, 한 입자만 보지 말고 영역에
+걸쳐 더해서 씁니다. `examples/sensors/mpm_contact_franka.py` 예제는 Franka 팔로 두부나 반죽 블록을 들어 올립니다.

@@ -17,6 +17,7 @@ fork의 시험은 기존 센서, FEM, MPM, 결합, 기울기 시험과 함께 CP
 | 새 모델의 동역학 | `test_explicit_models_rest_on_ground` | 정적 평형, -rho * g * z_c |
 | implicit 솔버와 SAP에서 새 모델 | `test_implicit_hyperelastic_models` | 매단 블록의 정적 평형 |
 | 접촉 센서, legacy와 SAP coupler | `test_deformable_vertices_force` | 무게, 압력, Coulomb 마찰 |
+| 접촉 센서, MPM 입자 | `test_deformable_particles_force` | 운동량 균형, 바닥 응력, Coulomb 마찰 |
 | 강체 탁자의 반력 | `test_legacy_coupler_rigid_fem_reaction` | FEM 엔티티의 무게 |
 | 쥐기 데이터 레코더 | `test_grasp_data_writer` | 기록된 샘플과 상태 |
 
