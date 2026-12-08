@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 SpaceAI
 # SPDX-License-Identifier: Apache-2.0
-# Added by SpaceAI (2026) to the fork of Genesis: the sensor of the contacts of the FEM vertices and the MPM particles
-# with the rigid geoms.
+# Added by SpaceAI (2026) to the fork of Genesis: the sensors of the contacts of the FEM vertices and the MPM particles
+# with the rigid geoms, per point and per rigid link.
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -11,10 +11,12 @@ import genesis as gs
 from genesis.engine.couplers.legacy_coupler import LegacyCoupler, LegacyCouplerState
 from genesis.engine.entities import MPMEntity
 from genesis.options.sensors import DeformableContact as DeformableContactOptions
+from genesis.options.sensors import DeformableContactForce as DeformableContactForceOptions
 from genesis.utils.data import opt_in
+from genesis.utils.geom import inv_transform_by_quat
 from genesis.utils.misc import concat_with_tensor, make_tensor_field
 
-from .base_sensor import SimpleSensor, SimpleSensorMetadata
+from .base_sensor import RigidSensorMetadataMixin, RigidSensorMixin, SimpleSensor, SimpleSensorMetadata
 
 if TYPE_CHECKING:
     from genesis.engine.couplers.sap_coupler import SAPCoupler
@@ -168,3 +170,65 @@ class DeformableContactSensor(
             particles_quantities = torch.cat([force, torch.stack([normal_force, pressure, slip_ratio], dim=-1)], dim=-1)
             particles_quantities = particles_quantities.reshape(-1, particles_quantities.shape[-2] * 6)
             raw_data_T[shared_metadata.mpm_cache_col] = particles_quantities[:, shared_metadata.mpm_cache_idx].T
+
+
+@dataclass
+class DeformableContactForceSensorMetadata(RigidSensorMetadataMixin, SimpleSensorMetadata):
+    """
+    Shared state for all DeformableContactForceSensor instances in a scene.
+    """
+
+    coupler: "LegacyCoupler | None" = None
+
+
+class DeformableContactForceSensor(
+    RigidSensorMixin[DeformableContactForceSensorMetadata],
+    SimpleSensor[DeformableContactForceOptions, None, DeformableContactForceSensorMetadata],
+):
+    """
+    Sensor of the force the FEM and MPM entities exert on a rigid link through their contacts, in its local frame (see
+    'gs.sensors.DeformableContactForce').
+    """
+
+    def __init__(
+        self,
+        options: DeformableContactForceOptions,
+        idx: int,
+        shared_context: None,
+        shared_metadata: DeformableContactForceSensorMetadata,
+        manager: "SensorManager",
+    ):
+        super().__init__(options, idx, shared_context, shared_metadata, manager)
+        # The coupler records the contacts of the rigid links for the scenes that sense them alone
+        opt_in(LegacyCouplerState.links_contact)
+
+    @gs.assert_unbuilt
+    def build(self):
+        super().build()
+        if self._shared_metadata.coupler is None:
+            self._shared_metadata.coupler = self._manager.sim.coupler
+
+    def _get_return_format(self) -> tuple[int, ...]:
+        return (3,)
+
+    @classmethod
+    def _get_cache_dtype(cls) -> torch.dtype:
+        return gs.tc_float
+
+    @classmethod
+    def _update_raw_data(
+        cls,
+        shared_context: None,
+        shared_metadata: DeformableContactForceSensorMetadata,
+        raw_data_T: torch.Tensor,
+    ):
+        # The options of the sensor require the legacy coupler
+        assert isinstance(shared_metadata.coupler, LegacyCoupler)
+        assert shared_metadata.solver is not None
+        links_force = shared_metadata.coupler.get_links_deformable_force()
+        links_quat = shared_metadata.solver.get_links_quat()
+        if shared_metadata.solver.n_envs == 0:
+            links_force, links_quat = links_force[None], links_quat[None]
+        links_idx = shared_metadata.links_idx
+        sensors_force = inv_transform_by_quat(links_force[:, links_idx], links_quat[:, links_idx])
+        raw_data_T[:] = sensors_force.permute(1, 2, 0).reshape(-1, sensors_force.shape[0])

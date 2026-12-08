@@ -1,5 +1,5 @@
-# Modified by SpaceAI (2026): recorded the FEM-rigid and MPM-rigid contacts per vertex and particle, and made the
-# reaction of the FEM-rigid contacts conserve momentum.
+# Modified by SpaceAI (2026): recorded the FEM-rigid and MPM-rigid contacts per vertex, particle and rigid link, and
+# made the reaction of the FEM-rigid contacts conserve momentum.
 import math
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, NamedTuple
@@ -305,6 +305,20 @@ class MPMContact(Data, kind=DataKind.SCRATCH):
     particles_friction_bound: qd.Tensor = field(float, shape=(MPM_PARTICLES, ENVS))
 
 
+class LinksDeformableContact(Data, kind=DataKind.SCRATCH):
+    """
+    The momentum the FEM vertices and the cells of the MPM grid give each rigid link through their contacts over the
+    current step, which the sensor 'DeformableContactForce' opts in.
+
+    Each substep adds the momentum of every contact with a link to the three slots of the link in `sums`, the same
+    whatever the order of the threads (see ExactSums), then moves their sums to `impulse`, which the first substep of a
+    step zeroes.
+    """
+
+    sums: ExactSums = field()
+    impulse: qd.Tensor = field((float, 3), shape=(RIGID_LINKS, ENVS))
+
+
 class LegacyCouplerState(Data, kind=DataKind.STATE):
     """
     Runtime state of the legacy coupler.
@@ -336,6 +350,7 @@ class LegacyCouplerState(Data, kind=DataKind.STATE):
         float, shape=(FEM_VERTICES, ENVS), kind=DataKind.SCRATCH, labels=RIGID_FEM
     )
     mpm_contact: MPMContact = field(opt_in=True)
+    links_contact: LinksDeformableContact = field(opt_in=True)
 
 
 class LegacyCouplerInfo(Data, kind=DataKind.CONSTANT):
@@ -378,6 +393,8 @@ class LegacyCouplerConfig(Config):
     has_fem_sph: bool
     # Whether the MPM grid cells and the MPM particles record their contacts with the rigid geoms (see MPMContact)
     has_mpm_contact: bool
+    # Whether the rigid links record their contacts with the FEM vertices and the MPM grid (see LinksDeformableContact)
+    has_links_contact: bool
     # Whether the rigid links hold their info per environment (see 'RigidOptions.batch_links_info')
     is_links_info_batched: bool
     # Whether the SPH liquid sums its forces on the rigid links exactly (see 'cfrc_external_sums' in LinksState)
@@ -565,6 +582,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             has_fem_mpm=self.fem_solver.is_active and self.mpm_solver.is_active and self.options.fem_mpm,
             has_fem_sph=self.has_fem_sph,
             has_mpm_contact=has_rigid_mpm and is_opted_in(LegacyCouplerState.mpm_contact),
+            has_links_contact=(has_rigid_mpm or has_rigid_fem) and is_opted_in(LegacyCouplerState.links_contact),
             is_links_info_batched=self.rigid_solver.rigid_config.batch_links_info,
             is_external_wrench_exact=has_rigid_sph and is_opted_in(RigidData.dyn_state.links.cfrc_external_sums),
             enable_cooperative_particles=0 < self.sph_solver.n_particles * self.n_envs_ <= get_gpu_core_count(),
@@ -581,11 +599,21 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 grid_x=mpm_grid_x,
                 grid_y=mpm_grid_y,
                 grid_z=mpm_grid_z,
+                rigid_links=self.rigid_solver.n_links,
+                exact_sum_slots=3 * self.rigid_solver.n_links,
+                exact_sum_bins=5,
                 envs=self.n_envs_,
             ),
-            env_first=False,
+            # The units of the bins of the exact sums are shared by the environments
+            env_first={None: False, LegacyCouplerState.links_contact.sums.bins_unit: None},
             unused=dict(rigid_pbd=not has_rigid_pbd, rigid_fem=not has_rigid_fem),
         )
+        if self.legacy_coupler_config.has_links_contact:
+            # Units from 2^-88 up to 2^40 N.s, 2^32 apart (see ExactSums)
+            self.legacy_coupler_state.links_contact.sums.bins_unit.from_numpy(
+                2.0 ** (-88 + 32 * np.arange(5, dtype=gs.np_float))
+            )
+            self.legacy_coupler_state.links_contact.impulse.fill(0.0)
         if has_rigid_pbd:
             self.legacy_coupler_state.pbd_attach_link_idx.fill(-1)
             self.legacy_coupler_state.pbd_attach_local_pos.fill(0.0)
@@ -1141,6 +1169,9 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             )
 
     def couple(self) -> None:
+        # The contacts of the FEM vertices, the MPM particles and the rigid links add up over the substeps of a step
+        is_step_start = self.sim.cur_substep_global % self.sim.substeps == 0
+
         # MPM <-> all others
         if self.mpm_solver.is_active:
             kernel_mpm_grid_op(
@@ -1172,7 +1203,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                     self.legacy_coupler_state,
                     self.mpm_solver.mpm_info,
                     self.rigid_solver.rigid_info,
-                    is_step_start=self.sim.cur_substep_global % self.sim.substeps == 0,
+                    is_step_start,
                 )
 
         # SPH <-> FEM and Rigid, ahead of the FEM vertices taking their share
@@ -1215,8 +1246,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             )
 
         if self.fem_solver.is_active:
-            # The contacts of the FEM vertices with the rigid geoms add up over the substeps of a step
-            is_step_start = self.sim.cur_substep_global % self.sim.substeps == 0
             kernel_fem_surface_force(
                 self.fem_solver.fem_state,
                 self.mpm_solver.mpm_state,
@@ -1236,6 +1265,9 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.rigid_solver.collider.collider_config,
                 is_step_start,
             )
+
+        if self.legacy_coupler_config.has_links_contact:
+            kernel_take_links_contact(self.legacy_coupler_state, is_step_start)
 
     def get_fem_verts_contact(self) -> PointsContact:
         """
@@ -1292,6 +1324,24 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         return points_contact_from_impulses(
             impulse, normal_impulse, tangent_impulse, friction_bound, self.sim.dt, is_batched
         )
+
+    def get_links_deformable_force(self) -> torch.Tensor:
+        """
+        Get the force the FEM vertices and the MPM particles exert on every rigid link through their contacts, averaged
+        over the latest step, in N in the world frame.
+
+        A link reads 0 in a scene without a sensor 'DeformableContactForce', which turns the recording on.
+
+        Returns
+        -------
+        force : torch.Tensor, shape ([M,] L, 3)
+            The force on each link.
+        """
+        if not self.legacy_coupler_config.has_links_contact:
+            force = torch.zeros((self.n_envs_, self.rigid_solver.n_links, 3), dtype=gs.tc_float, device=gs.device)
+        else:
+            force = qd_to_torch(self.legacy_coupler_state.links_contact.impulse, transpose=True) / self.sim.dt
+        return force if self.sim.n_envs > 0 else force[0]
 
     @property
     def is_differentiable(self) -> bool:
@@ -1375,12 +1425,14 @@ def func_point_vel_after_collisions_with_rigid_geoms(
     mpm_state: MPMState,
     geoms_state: GeomsState,
     links_state: LinksState,
+    legacy_coupler_state: LegacyCouplerState,
     mpm_info: MPMInfo,
     geoms_info: GeomsInfo,
     rigid_info: RigidInfo,
     sdf_info: SDFInfo,
     legacy_coupler_info: LegacyCouplerInfo,
     mpm_config: qd.template(),
+    legacy_coupler_config: qd.template(),
     collider_config: qd.template(),
     is_backward: qd.template(),
 ):
@@ -1388,9 +1440,10 @@ def func_point_vel_after_collisions_with_rigid_geoms(
     Return the velocity of a cell of the MPM grid of the given mass once it collided with every rigid geom that couples.
 
     The momentum change of each collision pushes the link of the geom (see func_add_external_wrench), exactly with
-    `is_deterministic` (see MPMConfig), except in the variant autodiff reverses (`is_backward`). The momentum the cell
-    gains over all the collisions, its parts along and across the normals of the geoms, and the tangential momentum the
-    friction of the geoms can take from it, follow the velocity.
+    `is_deterministic` (see MPMConfig), except in the variant autodiff reverses (`is_backward`), and adds to the
+    contacts of the link with `has_links_contact` (see LinksDeformableContact). The momentum the cell gains over all the
+    collisions, its parts along and across the normals of the geoms, and the tangential momentum the friction of the
+    geoms can take from it, follow the velocity.
     """
     impulse = qd.Vector.zero(gs.qd_float, 3)
     normal_impulse = gs.qd_float(0.0)
@@ -1425,6 +1478,12 @@ def func_point_vel_after_collisions_with_rigid_geoms(
                     friction_bound = friction_bound + (
                         geoms_info.coup_friction[i_g] * normal_mv / (1.0 + geoms_info.coup_restitution[i_g])
                     )
+                    if qd.static(legacy_coupler_config.has_links_contact and not is_backward):
+                        i_l = geoms_info.link_idx[i_g]
+                        for i_d in range(3):
+                            func_exact_sum_add(
+                                3 * i_l + i_d, i_b, -contact_mv[i_d], legacy_coupler_state.links_contact.sums
+                            )
                     func_add_external_wrench(
                         geoms_info.link_idx[i_g],
                         i_b,
@@ -1535,12 +1594,14 @@ def kernel_mpm_grid_op(
                         mpm_state,
                         geoms_state,
                         links_state,
+                        legacy_coupler_state,
                         mpm_info,
                         geoms_info,
                         rigid_info,
                         sdf_info,
                         legacy_coupler_info,
                         mpm_config,
+                        legacy_coupler_config,
                         collider_config,
                         is_backward,
                     )
@@ -1633,6 +1694,21 @@ def kernel_mpm_particles_contact(
         legacy_coupler_state.mpm_contact.particles_normal_impulse[i_p, i_b] = normal_impulse
         legacy_coupler_state.mpm_contact.particles_tangent_impulse[i_p, i_b] = tangent_impulse
         legacy_coupler_state.mpm_contact.particles_friction_bound[i_p, i_b] = friction_bound
+
+
+@qd.kernel(fastcache=True)
+def kernel_take_links_contact(legacy_coupler_state: LegacyCouplerState, is_step_start: bool):
+    """Add the contacts of each rigid link over the substep to those of the step (see LinksDeformableContact)."""
+    for i_l, i_b in qd.ndrange(*legacy_coupler_state.links_contact.impulse.shape):
+        impulse = qd.Vector.zero(gs.qd_float, 3)
+        if not is_step_start:
+            impulse = legacy_coupler_state.links_contact.impulse[i_l, i_b]
+        # A runtime loop over the components keeps a single inlined copy of the bin reads
+        for i_d in range(3):
+            impulse[i_d] = impulse[i_d] + func_exact_sum_take(
+                3 * i_l + i_d, i_b, legacy_coupler_state.links_contact.sums
+            )
+        legacy_coupler_state.links_contact.impulse[i_l, i_b] = impulse
 
 
 @qd.kernel(fastcache=True)
@@ -1762,6 +1838,12 @@ def kernel_fem_surface_force(
                             legacy_coupler_state.fem_contact_friction_bound[i_v, i_b] = (
                                 friction_bound_sum + mass_v * friction_bound
                             )
+                            if qd.static(legacy_coupler_config.has_links_contact):
+                                i_l = geoms_info.link_idx[i_g]
+                                for i_d in range(3):
+                                    func_exact_sum_add(
+                                        3 * i_l + i_d, i_b, -contact_mv[i_d], legacy_coupler_state.links_contact.sums
+                                    )
                             func_add_external_wrench(
                                 geoms_info.link_idx[i_g],
                                 i_b,

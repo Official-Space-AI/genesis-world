@@ -17,6 +17,14 @@
   the particles of an entity then sum exactly to the momentum the geoms give it, and each of them follows the Coulomb
   law of the cell. `LegacyCoupler.get_mpm_particles_contact` returns the force, the normal force, the normal and the
   slip ratio of every MPM particle. A scene records these quantities only when a sensor senses a MPM entity.
+* `gs.sensors.DeformableContactForce(entity_idx=..., link_idx_local=...)`, a new sensor of the total force the FEM and
+  MPM entities exert on a rigid link through their contacts, averaged over the step, in the local frame of the link,
+  such as the force of a block of tofu on each finger of a gripper. With the sensor `ContactForce` of the same link,
+  which reads its contacts with the other rigid links, it gives the total contact force on the link. The legacy coupler
+  adds the momentum of every contact of a FEM vertex or a cell of the MPM grid with a rigid link to exact sums per link,
+  whose result is the same whatever the order of the threads, so that the force on a link is the exact opposite of the
+  forces that `DeformableContact` reads from it. `LegacyCoupler.get_links_deformable_force` returns the force on every
+  link in the world frame. A scene records it only when a sensor senses a link.
 * `LegacyCoupler.get_fem_verts_contact` and `SAPCoupler.get_fem_verts_contact` return a `PointsContact`, which adds the
   mean normal of the geoms at each vertex to the force, the normal force and the slip ratio. Code that unpacked their
   result into three values unpacks four.
@@ -29,6 +37,7 @@
   material, and so depends on the grid as much as the MPM solution does.
 * The MPM contacts are recorded under the legacy coupler with `enable_CPIC=False`. The SAP and IPC couplers, and the
   contacts with SPH and PBD, are left for a later release.
+* `DeformableContactForce` reads the contacts under the legacy coupler. The SAP coupler is left for a later release.
 * Sensing a MPM entity stores four quantities for every cell of the MPM grid in every environment, and computes the
   stress of the sensed particles at every step.
 
@@ -37,7 +46,7 @@
 * `examples/sensors/mpm_contact_franka.py`: a Franka arm squeezes a block of tofu (`--material tofu`, elastic) or of
   dough (`--material dough`, elasto-plastic with a von Mises yield stress) with 1 N on each finger and lifts it, then
   prints the grip force, the vertical contact force against the weight of the block, the largest pressure and the
-  largest slip ratio.
+  largest slip ratio, and the force of the block on each finger in the frame of the finger.
 
 ### Modified files
 
@@ -50,6 +59,7 @@
 
 ### Checks
 
+* The CPU job of the SpaceAI checks runs the examples of the fork in their short mode.
 * The CPU job of the SpaceAI checks runs every test of the fork, and reports the share of the Python statements the
   fork adds or changes in `genesis/` that they run, against the upstream commit of the base. It fails below 90%. The
   bodies of the Quadrants kernels are left out of the count.
@@ -59,8 +69,14 @@
 * `test_deformable_particles_force`: a MPM block bouncing on the ground, with and without parallel environments. At
   every step, the change of the momentum of its particles equals the step times the sum of the sensed forces and of
   gravity, the particles in contact lie within the stencil of the cells in contact, and the particles out of contact
-  read 0. Over the run, the mean normal stress of the base matches the normal force over the area of the base. Sliding,
-  every loaded particle takes the Coulomb friction of the ground against the motion, at a slip ratio of 1.
+  read 0. Over the run, the mean normal stress of the base particles matches the share of the mean contact pressure
+  that the material above their centers weighs, within 10% (measured 5.1% on CPU and GPU). Sliding, every loaded
+  particle takes the Coulomb friction of the ground against the motion, at a slip ratio of 1. The sensor refuses an
+  entity index out of range and an entity that is neither FEM nor MPM.
+* `test_deformable_link_force`: a MPM block and a FEM block fall on two fixed plates turned a quarter turn about the
+  vertical, then slide on them, with and without parallel environments. At every step, the force each plate senses,
+  turned to the world frame, is the opposite of the sum of the forces on the particles or the vertices of its block,
+  within 1e-15 (64 bits) or 1e-6 (32 bits) of the weight of a block, and the ground, which no block touches, senses 0.
 
 ## v1.0.0-spaceai
 

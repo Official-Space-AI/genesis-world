@@ -131,3 +131,18 @@ contact = scene.add_sensor(gs.sensors.DeformableContact(entity_idx=tofu.idx))
 `contact.read()`는 같은 네 텐서를 입자마다 하나씩 돌려줍니다. 입자에 걸린 힘의 합은 손가락이 물체에 가한 힘과 같고,
 압력은 접촉한 각 입자의 수직 응력입니다. 입자 하나의 힘은 MPM 솔버의 격자에 따라 달라지므로, 한 입자만 보지 말고 영역에
 걸쳐 더해서 씁니다. `examples/sensors/mpm_contact_franka.py` 예제는 Franka 팔로 두부나 반죽 블록을 들어 올립니다.
+
+손가락마다 물체가 주는 힘, 즉 실제 그리퍼 손가락의 힘센서가 재는 값을 읽으려면 손가락 링크마다 `DeformableContactForce`
+센서를 붙입니다.
+
+```python
+left_finger = scene.add_sensor(
+    gs.sensors.DeformableContactForce(
+        entity_idx=franka.idx,
+        link_idx_local=franka.get_link("left_finger").idx_local,
+    )
+)
+```
+
+`left_finger.read()`는 모든 FEM·MPM 엔티티가 그 손가락에 주는 힘을 손가락 좌표계의 N 단위로 돌려줍니다. 손가락의 접촉
+전체를 더한 값이므로 격자에 따라 달라지지 않습니다.

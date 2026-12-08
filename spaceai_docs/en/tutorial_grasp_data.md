@@ -137,3 +137,18 @@ contact = scene.add_sensor(gs.sensors.DeformableContact(entity_idx=tofu.idx))
 the fingers exert on the body, and the pressure is the normal stress of each particle in contact. The force on a single
 particle depends on the grid of the MPM solver, so sum it over a region rather than read it alone. The example
 `examples/sensors/mpm_contact_franka.py` lifts a block of tofu or dough with a Franka arm.
+
+To read the force of the body on each finger, the quantity a force sensor in the finger of a real gripper measures, add
+a `DeformableContactForce` sensor to each finger link:
+
+```python
+left_finger = scene.add_sensor(
+    gs.sensors.DeformableContactForce(
+        entity_idx=franka.idx,
+        link_idx_local=franka.get_link("left_finger").idx_local,
+    )
+)
+```
+
+`left_finger.read()` returns the force of every FEM and MPM entity on the finger, in N in the frame of the finger. It
+does not depend on the grid, since it sums the whole contact of the finger.

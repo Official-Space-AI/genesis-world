@@ -21,7 +21,7 @@
 2. coupler가 서브스텝마다 FEM 엔티티와 강체 geom의 접촉을 풀고, 각 접촉이 꼭짓점에 준 운동량을 꼭짓점별로 기록합니다.
 3. getter는 언제든 현재 위치에서 응력과 변형 기울기를 계산합니다.
 4. `DeformableContact` 센서는 한 스텝의 운동량을 FEM 꼭짓점별 또는 MPM 입자별 힘, 수직력, 압력, 미끄럼 비율로
-   바꿉니다.
+   바꾸고, `DeformableContactForce` 센서는 손가락 같은 강체 링크 하나에 걸린 힘으로 바꿉니다.
 5. `GraspDataFile` 레코더는 배열 dict를 돌려주는 사용자 함수를 주기적으로 불러 HDF5에 시간축과 함께 쓰고, YAML 파일에
    그 내용을 적습니다.
 
@@ -66,6 +66,14 @@ legacy coupler는 FEM 꼭짓점이 얻은 운동량의 반대를 강체 링크�
 MPM 엔티티는 legacy coupler의 `get_mpm_particles_contact`를 읽습니다. coupler는 강체 geom이 MPM 격자의 각 칸에 준
 운동량을 기록하고, 그 칸에 각 입자가 보탠 질량의 비율대로 입자들에 나눕니다. 그래서 입자에 걸린 힘의 합은 칸들이 받은
 운동량과 같습니다. 압력은 접촉 법선 방향의 입자 수직 응력입니다.
+
+### DeformableContactForce 센서
+
+같은 파일의 `DeformableContactForce` 센서는 FEM·MPM 엔티티가 강체 링크 하나에 주는 힘을 그 링크의 좌표계로
+돌려줍니다. legacy coupler는 FEM 꼭짓점이나 MPM 격자 칸이 강체 링크와 접촉할 때마다 그 운동량을 링크별 정확 합산에
+더합니다. 정확 합산은 스레드 순서와 상관없이 같은 결과를 냅니다. `get_links_deformable_force`는 한 스텝 동안의 합을
+스텝 길이로 나눠 돌려줍니다. 그래서 링크에 걸린 힘은 `DeformableContact` 센서가 그 링크로부터 읽는 힘의 합과 정확히
+반대입니다.
 
 ### GraspDataFile 레코더
 

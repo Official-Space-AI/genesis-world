@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 SpaceAI
 # SPDX-License-Identifier: Apache-2.0
-# Added by SpaceAI (2026) to the fork of Genesis: the contact forces of a grasped MPM entity.
+# Added by SpaceAI (2026) to the fork of Genesis: the contact forces of a grasped MPM entity, per particle and finger.
 import argparse
 import os
 
@@ -74,6 +74,16 @@ def main():
             entity_idx=block.idx,
         )
     )
+    # The force of the block on each finger, in the frame of the finger
+    fingers_contact = [
+        scene.add_sensor(
+            gs.sensors.DeformableContactForce(
+                entity_idx=franka.idx,
+                link_idx_local=franka.get_link(name).idx_local,
+            )
+        )
+        for name in ("left_finger", "right_finger")
+    ]
     scene.build()
 
     motors_dof = np.arange(7)
@@ -103,6 +113,8 @@ def main():
     print(f"particles in contact: {is_in_contact.sum()}, total grip force: {normal_force.sum():.2f} N")
     print(f"vertical force on the block: {force[:, 2].sum():.3f} N, its weight: {block.get_mass()[0] * 9.81:.3f} N")
     print(f"largest pressure: {pressure.max():.0f} Pa, largest slip ratio: {slip_ratio.max():.2f}")
+    for name, finger_contact in zip(("left", "right"), fingers_contact):
+        print(f"force of the block on the {name} finger, in its frame: {finger_contact.read().tolist()} N")
 
 
 if __name__ == "__main__":

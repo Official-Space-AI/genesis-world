@@ -45,6 +45,12 @@ fork가 더한 클래스와 함수입니다. 설명은 코드의 docstring(영�
    :no-index:
 .. automethod:: genesis.engine.couplers.legacy_coupler.LegacyCoupler.get_fem_verts_contact
    :no-index:
+.. automethod:: genesis.engine.couplers.legacy_coupler.LegacyCoupler.get_mpm_particles_contact
+   :no-index:
+.. autoclass:: genesis.options.sensors.options.DeformableContactForce
+   :no-index:
+.. automethod:: genesis.engine.couplers.legacy_coupler.LegacyCoupler.get_links_deformable_force
+   :no-index:
 .. automethod:: genesis.engine.couplers.sap_coupler.SAPCoupler.get_fem_verts_contact
    :no-index:
 ```

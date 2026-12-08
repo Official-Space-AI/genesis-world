@@ -1,4 +1,4 @@
-# Modified by SpaceAI (2026): added the options of the sensor 'DeformableContact'.
+# Modified by SpaceAI (2026): added the options of the sensors 'DeformableContact' and 'DeformableContactForce'.
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Annotated, Any, NamedTuple
 
@@ -459,6 +459,30 @@ class DeformableContact(SimpleSensorOptions["DeformableContactSensor"]):
                 )
         else:
             gs.raise_exception(f"Entity at index {self.entity_idx} is neither a FEMEntity nor a MPMEntity.")
+
+
+class DeformableContactForce(
+    RigidEntitySensorOptionsMixin["DeformableContactForceSensor"],
+    SimpleSensorOptions["DeformableContactForceSensor"],
+):
+    """
+    Sensor that returns the total force the FEM and MPM entities exert on the associated RigidLink through their
+    contacts, averaged over the step, in its local frame.
+
+    The sensor 'ContactForce' of the same link returns the force of its contacts with the other rigid links, so that the
+    sum of both readings is the total contact force on the link, as a force sensor in a finger of a gripper measures it.
+    The force sums the contacts with every FEM and MPM entity, and it is the exact opposite of the forces that the
+    sensor 'DeformableContact' of these entities reads from the link. The legacy coupler, the default one, records the
+    contacts. Sensing any link slows down every contact of a FEM vertex or of the MPM material with the rigid links of
+    the scene a little, the same whatever the number of sensed links.
+    """
+
+    def _validate(self, sim: "Simulator"):
+        from genesis.engine.couplers import LegacyCoupler
+
+        super()._validate(sim)
+        if not isinstance(sim.coupler, LegacyCoupler):
+            gs.raise_exception(f"{type(self).__name__} requires the legacy coupler, got {type(sim.coupler).__name__}.")
 
 
 class TemperatureProperties(NamedTuple):

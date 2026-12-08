@@ -24,6 +24,7 @@ and the tests check their results instead.
 | New models under the implicit solver and SAP | `test_implicit_hyperelastic_models` | static balance of a hanging block |
 | Contact sensor, legacy and SAP couplers | `test_deformable_vertices_force` | weight, pressure, Coulomb friction |
 | Contact sensor, MPM particles | `test_deformable_particles_force` | momentum balance, base stress, Coulomb friction |
+| Contact force on a rigid link | `test_deformable_link_force` | opposite of the forces on the FEM and MPM points, link frame |
 | Reaction on a rigid table | `test_legacy_coupler_rigid_fem_reaction` | weight of the FEM entity |
 | Grasp data recorder | `test_grasp_data_writer` | recorded samples against the state |
 

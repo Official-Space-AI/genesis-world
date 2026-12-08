@@ -81,8 +81,16 @@ jobs:
             "tests/particles/test_mpm.py::test_cauchy_stress" \
             "tests/sensors/test_contact.py::test_deformable_vertices_force" \
             "tests/sensors/test_contact.py::test_deformable_particles_force" \
+            "tests/sensors/test_contact.py::test_deformable_link_force" \
             "tests/sensors/test_api.py" \
             "tests/core/test_recorders.py::test_grasp_data_writer"
+      # The examples run their short mode under pytest
+      - name: Examples of the fork
+        run: |
+          pytest -m examples --backend cpu -n auto -p no:cacheprovider \
+            "tests/test_examples.py::test_example[deformable/hyperelastic_materials.py-None]" \
+            "tests/test_examples.py::test_example[sensors/grasp_data_franka.py-None]" \
+            "tests/test_examples.py::test_example[sensors/mpm_contact_franka.py-None]"
       # The upstream commit of the release notes (see SPACEAI_RELEASE_NOTES.md, Base)
       - name: Coverage of the lines the fork changes
         run: |

@@ -1,4 +1,4 @@
-# Modified by SpaceAI (2026): added the test of the sensor 'DeformableContact'.
+# Modified by SpaceAI (2026): added the tests of the sensors 'DeformableContact' and 'DeformableContactForce'.
 import numpy as np
 import torch
 import pytest
@@ -411,6 +411,10 @@ def test_deformable_particles_force(n_envs, show_viewer):
             entity_idx=box.idx,
         )
     )
+    with pytest.raises(gs.GenesisException, match="requires a valid entity_idx"):
+        scene.add_sensor(gs.sensors.DeformableContact())
+    with pytest.raises(gs.GenesisException, match="neither a FEMEntity nor a MPMEntity"):
+        scene.add_sensor(gs.sensors.DeformableContact(entity_idx=ground.idx))
     scene.build(n_envs=n_envs)
 
     dx = scene.sim.mpm_solver.dx
@@ -420,9 +424,10 @@ def test_deformable_particles_force(n_envs, show_viewer):
 
     # The box bounces on the ground, undamped. Over every step, the forces on its particles are those that change its
     # momentum besides gravity, and the particles within the stencil of the cells in contact, one and a half cells deep
-    # from the lowest particle, share them. The base carries the mean contact force over its area, at the normal stress
-    # of its particles.
-    pressure_base_sum = normal_force_sum = 0.0
+    # from the lowest particle, share them. The normal stress of the base particles is the share of the mean contact
+    # pressure that the material above their centers weighs, the top of the box lying as far above the top particles as
+    # the base particles lie above the ground.
+    pressure_base_sum = pressure_base_expected_sum = 0.0
     for _ in range(100):
         vel_prev = box.get_particles_vel()
         scene.step()
@@ -437,9 +442,13 @@ def test_deformable_particles_force(n_envs, show_viewer):
         assert_equal(force[~is_in_contact], 0.0)
         assert_equal(pressure[~is_in_contact], 0.0)
         is_base = pos_z < pos_z_min + 0.25 * dx
+        pos_z_base = (pos_z * is_base).sum(dim=-1) / is_base.sum(dim=-1)
+        height = pos_z.max(dim=-1).values + pos_z_min[..., 0]
         pressure_base_sum = pressure_base_sum + (pressure * is_base).sum(dim=-1) / is_base.sum(dim=-1)
-        normal_force_sum = normal_force_sum + normal_force.sum(dim=-1)
-    assert_allclose(pressure_base_sum, normal_force_sum / BOX_SIZE**2, tol=2e-1)
+        pressure_base_expected_sum = pressure_base_expected_sum + (
+            normal_force.sum(dim=-1) / BOX_SIZE**2 * (1.0 - pos_z_base / height)
+        )
+    assert_allclose(pressure_base_sum, pressure_base_expected_sum, tol=1e-1)
 
     # Sliding, the particles in contact take the Coulomb friction of the ground, against the motion
     box.set_velocity((VEL_X, 0.0, 0.0))
@@ -449,3 +458,115 @@ def test_deformable_particles_force(n_envs, show_viewer):
     friction_coef = ground.material.coup_friction
     assert_allclose(force[..., 0] * is_loaded, -friction_coef * normal_force * is_loaded, atol=2e-8 * WEIGHT)
     assert_allclose(slip_ratio[is_loaded], 1.0, tol=5e-5)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
+def test_deformable_link_force(n_envs, show_viewer):
+    BOX_SIZE = 0.1
+    RHO = 1000.0
+    PLATE_SIZE = (0.16, 0.16, 0.02)
+    GRAVITY = 9.81
+    VEL_X = 1.0
+    WEIGHT = RHO * BOX_SIZE**3 * GRAVITY
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=2e-3,
+            substeps=10,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        mpm_options=gs.options.MPMOptions(
+            lower_bound=(-0.45, -0.15, -0.05),
+            upper_bound=(-0.05, 0.15, 0.25),
+            grid_density=64,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -0.8, 0.4),
+            camera_lookat=(0.0, 0.0, 0.05),
+        ),
+        show_viewer=show_viewer,
+    )
+    ground = scene.add_entity(
+        morph=gs.morphs.Plane(),
+    )
+    # The plates turn their frames a quarter turn about the vertical, which the sensors read their forces in
+    plate_mpm = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=PLATE_SIZE,
+            pos=(-0.25, 0.0, 0.5 * PLATE_SIZE[2]),
+            euler=(0.0, 0.0, 90.0),
+            fixed=True,
+        ),
+    )
+    plate_fem = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=PLATE_SIZE,
+            pos=(0.25, 0.0, 0.5 * PLATE_SIZE[2]),
+            euler=(0.0, 0.0, 90.0),
+            fixed=True,
+        ),
+    )
+    box_mpm = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(-0.25, 0.0, PLATE_SIZE[2] + 0.5 * BOX_SIZE),
+        ),
+        material=gs.materials.MPM.Elastic(
+            E=1e5,
+            nu=0.3,
+            rho=RHO,
+        ),
+    )
+    box_fem = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(0.25, 0.0, PLATE_SIZE[2] + 0.5 * BOX_SIZE),
+        ),
+        material=gs.materials.FEM.Elastic(
+            E=1e5,
+            nu=0.3,
+            rho=RHO,
+        ),
+    )
+    sensor_mpm = scene.add_sensor(
+        gs.sensors.DeformableContact(
+            entity_idx=box_mpm.idx,
+        )
+    )
+    sensor_fem = scene.add_sensor(
+        gs.sensors.DeformableContact(
+            entity_idx=box_fem.idx,
+        )
+    )
+    sensor_plate_mpm = scene.add_sensor(
+        gs.sensors.DeformableContactForce(
+            entity_idx=plate_mpm.idx,
+        )
+    )
+    sensor_plate_fem = scene.add_sensor(
+        gs.sensors.DeformableContactForce(
+            entity_idx=plate_fem.idx,
+        )
+    )
+    sensor_ground = scene.add_sensor(
+        gs.sensors.DeformableContactForce(
+            entity_idx=ground.idx,
+        )
+    )
+    scene.build(n_envs=n_envs)
+
+    # The box on each plate falls on it, then slides along the world x axis. Over every step, each plate takes the
+    # opposite of the forces on the particles or the vertices of its box, and the ground, which no box touches, none.
+    atol = (1e-15 if gs.EPS < 1e-10 else 1e-6) * WEIGHT
+    for i_step in range(10):
+        if i_step == 9:
+            box_mpm.set_velocity((VEL_X, 0.0, 0.0))
+            box_fem.set_velocity((VEL_X, 0.0, 0.0))
+        scene.step()
+        plates_sensing = ((sensor_plate_mpm, plate_mpm, sensor_mpm), (sensor_plate_fem, plate_fem, sensor_fem))
+        for sensor_plate, plate, sensor_box in plates_sensing:
+            plate_force = gu.transform_by_quat(sensor_plate.read(), plate.get_quat())
+            box_force = sensor_box.read().force.sum(dim=-2)
+            assert_allclose(plate_force, -box_force, atol=atol)
+        assert_equal(sensor_ground.read(), 0.0)

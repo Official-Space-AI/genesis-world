@@ -23,7 +23,8 @@ upstream Genesis v1.5.0.
    the momentum each contact gives.
 3. The getters compute the stress and the deformation gradient from the current positions, at any time.
 4. The `DeformableContact` sensor turns the momentum of the step into a force, a normal force, a pressure and a slip
-   ratio per FEM vertex or MPM particle.
+   ratio per FEM vertex or MPM particle, and the `DeformableContactForce` sensor into the force on a rigid link, such
+   as a finger.
 5. The `GraspDataFile` recorder samples a user function returning a dict of arrays, writes it to HDF5 on a timeline and
    describes it in a YAML file.
 
@@ -70,6 +71,14 @@ For a MPM entity, it reads `get_mpm_particles_contact` of the legacy coupler ins
 the rigid geoms give each cell of the MPM grid, and splits it among the particles of the cell in proportion to the mass
 each brings to the cell, so that the forces on the particles sum to the momentum of the cells. The pressure is the
 normal stress of the particle along the normal of the contact.
+
+### DeformableContactForce sensor
+
+The `DeformableContactForce` sensor, in the same file, returns the force the FEM and MPM entities exert on one rigid
+link, in the local frame of the link. The legacy coupler adds the momentum of every contact of a FEM vertex or a cell
+of the MPM grid with a rigid link to exact sums per link, whose result is the same whatever the order of the threads,
+and `get_links_deformable_force` returns their total over the step divided by the step. The force on a link is then
+the exact opposite of the forces that the `DeformableContact` sensors read from it.
 
 ### GraspDataFile recorder
 

@@ -25,3 +25,5 @@ genesis/engine/sensors/deformable_contact.py: error: Unsupported operand types f
 genesis/engine/sensors/deformable_contact.py: error: Unsupported operand types for > ("Tensor" and "None")  [operator]
 genesis/engine/sensors/deformable_contact.py: error: Unsupported operand types for > ("Tensor" and "None")  [operator]
 genesis/recorders/file_writers.py: error: Library stubs not installed for "yaml"  [import-untyped]
+genesis/engine/sensors/deformable_contact.py: error: Argument 1 to "opt_in" has incompatible type "LinksDeformableContact"; expected "FieldRef | type[Data]"  [arg-type]
+genesis/engine/sensors/deformable_contact.py: error: Argument 2 of "_update_raw_data" is incompatible with supertype "genesis.engine.sensors.base_sensor.SimpleSensor"; supertype defines the argument type as "SharedSensorMetadata"  [override]
